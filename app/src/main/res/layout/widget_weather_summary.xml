@@ -3,48 +3,69 @@
     android:id="@+id/widget_container"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_background_dark"
+    android:background="@drawable/widget_background_glass"
     android:orientation="vertical"
     android:padding="12dp">
 
-    <!-- Top Header row: City name + App name badge -->
+    <!-- Top Header: Municipio + Boton de refresco instantáneo -->
     <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content">
 
-        <TextView
-            android:id="@+id/tv_city_name"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentStart="true"
-            android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Las Palmas de GC"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold" />
+            android:layout_toStartOf="@+id/ll_header_actions"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <TextView
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="📍"
+                android:textSize="13sp" />
+
+            <TextView
+                android:id="@+id/tv_city_name"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="Las Palmas de GC"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:id="@+id/ll_header_actions"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentEnd="true"
-            android:background="@drawable/widget_badge_bg"
-            android:paddingHorizontal="7dp"
-            android:paddingVertical="2dp"
-            android:text="ClimaCanarias"
-            android:textColor="#FACC15"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/btn_refresh_weather"
+                android:layout_width="28dp"
+                android:layout_height="28dp"
+                android:background="@drawable/widget_btn_refresh_bg"
+                android:gravity="center"
+                android:text="🔄"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
     </RelativeLayout>
 
-    <!-- Main Content: Temperature & Weather Condition -->
+    <!-- Main Content: Temperatura, Icono grande y condición -->
     <LinearLayout
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
+        android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingVertical="2dp">
+        android:paddingVertical="4dp">
 
         <TextView
             android:id="@+id/tv_temperature"
@@ -52,7 +73,7 @@
             android:layout_height="wrap_content"
             android:text="24°"
             android:textColor="#FACC15"
-            android:textSize="34sp"
+            android:textSize="38sp"
             android:textStyle="bold" />
 
         <LinearLayout
@@ -68,8 +89,8 @@
                 android:layout_height="wrap_content"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Soleado con Viento"
-                android:textColor="#E2E8F0"
+                android:text="Soleado con Alisios"
+                android:textColor="#F8FAFC"
                 android:textSize="13sp"
                 android:textStyle="bold" />
 
@@ -78,7 +99,7 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="1dp"
-                android:text="Sensación: 25°C"
+                android:text="Sensación: 25°C • Máx 26° / Mín 20°"
                 android:textColor="#94A3B8"
                 android:textSize="11sp" />
         </LinearLayout>
@@ -88,13 +109,132 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="☀️"
-            android:textSize="28sp" />
+            android:textSize="32sp" />
     </LinearLayout>
 
-    <!-- Bottom Footer Row: Max/Min, Humidity, Wind -->
+    <!-- Fila de previsión horaria próxima (4 horas clave) -->
+    <LinearLayout
+        android:id="@+id/layout_hourly_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginVertical="3dp"
+        android:background="@drawable/widget_chip_bg"
+        android:orientation="horizontal"
+        android:paddingHorizontal="6dp"
+        android:paddingVertical="4dp"
+        android:weightSum="4">
+
+        <!-- Hora 1 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_hour_1_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="14:00"
+                android:textColor="#94A3B8"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/tv_hour_1_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="24°"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Hora 2 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_hour_2_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="17:00"
+                android:textColor="#94A3B8"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/tv_hour_2_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="23°"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Hora 3 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_hour_3_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="20:00"
+                android:textColor="#94A3B8"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/tv_hour_3_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="21°"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Hora 4 -->
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:gravity="center"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/tv_hour_4_time"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="23:00"
+                android:textColor="#94A3B8"
+                android:textSize="10sp" />
+
+            <TextView
+                android:id="@+id/tv_hour_4_temp"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="19°"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+    </LinearLayout>
+
+    <!-- Bottom Footer Row: Rango, Viento y Humedad -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
+        android:layout_marginTop="2dp"
+        android:gravity="center_vertical"
         android:orientation="horizontal">
 
         <TextView
@@ -102,6 +242,8 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:text="Máx 26° • Mín 20°"
             android:textColor="#CBD5E1"
             android:textSize="11sp" />
@@ -111,8 +253,8 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="💧 65% • 💨 22 km/h"
-            android:textColor="#94A3B8"
-            android:textSize="11sp" />
+            android:textColor="#38BDF8"
+            android:textSize="11sp"
+            android:textStyle="bold" />
     </LinearLayout>
-
 </LinearLayout>

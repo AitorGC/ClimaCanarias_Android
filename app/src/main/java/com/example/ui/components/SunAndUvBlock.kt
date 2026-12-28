@@ -514,7 +514,8 @@ fun SolarParabolaChart(
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(130.dp)
+            .defaultMinSize(minHeight = 130.dp)
+            .heightIn(min = 130.dp, max = 150.dp)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
             val width = size.width

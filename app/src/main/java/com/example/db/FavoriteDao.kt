@@ -41,6 +41,21 @@ interface FavoriteDao {
     @Query("SELECT * FROM favorite_beaches")
     suspend fun getFavoriteBeachesSync(): List<FavoriteBeach>
 
+    @Query("SELECT * FROM favorite_stations ORDER BY addedAt DESC")
+    fun getAllFavoriteStations(): Flow<List<FavoriteStation>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertFavoriteStation(station: FavoriteStation)
+
+    @Delete
+    suspend fun deleteFavoriteStation(station: FavoriteStation)
+
+    @Query("DELETE FROM favorite_stations")
+    suspend fun deleteAllFavoriteStations()
+
+    @Query("SELECT * FROM favorite_stations")
+    suspend fun getFavoriteStationsSync(): List<FavoriteStation>
+
     // Weather Cache operations
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun saveWeatherCache(weather: WeatherCacheEntity)

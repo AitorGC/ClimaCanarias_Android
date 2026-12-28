@@ -5,21 +5,36 @@
     android:layout_height="match_parent"
     android:background="@drawable/widget_background_alert_green"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="12dp">
 
     <!-- Header Row -->
     <RelativeLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content">
 
-        <TextView
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentStart="true"
-            android:text="⚠️ Avisos AEMET Canarias"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp"
-            android:textStyle="bold" />
+            android:layout_toStartOf="@+id/tv_alert_badge"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="⚠️"
+                android:textSize="13sp" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:text="Avisos AEMET Canarias"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:textStyle="bold" />
+        </LinearLayout>
 
         <TextView
             android:id="@+id/tv_alert_badge"
@@ -27,11 +42,11 @@
             android:layout_height="wrap_content"
             android:layout_alignParentEnd="true"
             android:background="@drawable/widget_badge_bg"
-            android:paddingHorizontal="6dp"
-            android:paddingVertical="2dp"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="3dp"
             android:text="SIN AVISOS"
             android:textColor="#34D399"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </RelativeLayout>
 
@@ -42,7 +57,7 @@
         android:layout_weight="1"
         android:gravity="center_vertical"
         android:orientation="vertical"
-        android:paddingVertical="2dp">
+        android:paddingVertical="4dp">
 
         <TextView
             android:id="@+id/tv_island_zone"
@@ -51,26 +66,27 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:text="Tenerife • Gran Canaria • Lanzarote"
-            android:textColor="#F3F4F6"
-            android:textSize="12sp"
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tv_alert_phenomenon"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginTop="1dp"
+            android:layout_marginTop="2dp"
             android:ellipsize="end"
-            android:maxLines="1"
-            android:text="Rachas de viento de hasta 75 km/h en vertientes SE y NW."
-            android:textColor="#E5E7EB"
+            android:maxLines="2"
+            android:text="Rachas de viento de hasta 75 km/h en vertientes SE y cumbres."
+            android:textColor="#F1F5F9"
             android:textSize="11sp" />
     </LinearLayout>
 
     <!-- Footer Row -->
     <RelativeLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp">
 
         <TextView
             android:id="@+id/tv_updated_time"
@@ -78,17 +94,16 @@
             android:layout_height="wrap_content"
             android:layout_alignParentStart="true"
             android:text="Actualizado: En tiempo real"
-            android:textColor="#D1D5DB"
-            android:textSize="9sp" />
+            android:textColor="#CBD5E1"
+            android:textSize="10sp" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentEnd="true"
-            android:text="Ver mapa ➔"
+            android:text="Ver en ClimaCanarias ➔"
             android:textColor="#FACC15"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </RelativeLayout>
-
 </LinearLayout>

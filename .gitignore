@@ -1,7 +1,13 @@
+# Archivos de compilación e IDE
 *.iml
-.gradle
-.kotlin
-/local.properties
+.gradle/
+.kotlin/
+build/
+app/build/
+.build-outputs/
+captures/
+.externalNativeBuild/
+.cxx/
 /.idea/caches
 /.idea/libraries
 /.idea/modules.xml
@@ -9,22 +15,34 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-# build/
-/captures
-.externalNativeBuild
-.cxx
 local.properties
-.env
-debug.keystore
-.build-outputs/
+
+# Notas internas temporales y documentación local
 API_DOCUMENTATION.md
 WEB_CLONE_SPEC.md
-# *.apk
-# *.aab
+docs/
+AGENT_BOOTSTRAP_PROMPT.md
+GITHUB_PUSH_CHECKLIST.md
+
+# Secretos, claves API y keystores (NUNCA subir a Git)
+.env
+.env.*
+!.env.example
+keystore.properties
+keystore/
 *.jks
 *.keystore
 *.pem
-keystore/
-play_store_assets/
-releases/
+*.p12
+*.base64
+debug.keystore
+debug.keystore.base64
+upload-key.jks.base64
+app/build.gradle.kts
 
+# Artefactos binarios pesados (publicar en GitHub Releases)
+*.aab
+*.apk
+*.apks
+releases/
+app/build/outputs/bundle/

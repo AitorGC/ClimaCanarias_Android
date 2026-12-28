@@ -149,11 +149,10 @@ fun AllergyWarningBanner(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "AVISO DE ALÉRGENOS",
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                color = primaryColor,
-                                letterSpacing = 0.8.sp
+                                text = topAlert.title,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkTheme) Color.White else Color(0xFF1E1C24)
                             )
                             if (hasMultiple) {
                                 Surface(
@@ -172,12 +171,7 @@ fun AllergyWarningBanner(
                             }
                         }
 
-                        Text(
-                            text = topAlert.title,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkTheme) Color.White else Color(0xFF1E1C24)
-                        )
+                        Spacer(modifier = Modifier.height(2.dp))
 
                         Text(
                             text = topAlert.alertDescription,

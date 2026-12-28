@@ -71,8 +71,9 @@ class CloudSyncManager(private val context: Context) {
 
     private suspend fun getAccessToken(): String? = withContext(Dispatchers.IO) {
         val account = GoogleSignIn.getLastSignedInAccount(context) ?: return@withContext null
+        val googleAccount = account.account ?: return@withContext null
         try {
-            GoogleAuthUtil.getToken(context, account.account!!, "oauth2:https://www.googleapis.com/auth/drive.appdata")
+            GoogleAuthUtil.getToken(context, googleAccount, "oauth2:https://www.googleapis.com/auth/drive.appdata")
         } catch (e: Exception) {
             Log.e("CloudSyncManager", "Failed to get token", e)
             null
@@ -181,6 +182,7 @@ class CloudSyncManager(private val context: Context) {
     fun saveToCloud(
         localCities: List<FavoriteCity>,
         localBeaches: List<com.example.db.FavoriteBeach>,
+        localStations: List<com.example.db.FavoriteStation> = emptyList(),
         isDarkMode: Boolean,
         isCelsius: Boolean
     ) {
@@ -220,6 +222,16 @@ class CloudSyncManager(private val context: Context) {
             }
             root.put("beaches", arrBeaches)
 
+            val arrStations = JSONArray()
+            localStations.forEach {
+                val obj = JSONObject()
+                obj.put("indicativo", it.indicativo)
+                obj.put("name", it.name)
+                obj.put("addedAt", it.addedAt)
+                arrStations.put(obj)
+            }
+            root.put("stations", arrStations)
+
             driveClient.uploadAppConfig(token, fileId, root.toString())
 
             _lastSyncTime.value = System.currentTimeMillis()
@@ -228,7 +240,7 @@ class CloudSyncManager(private val context: Context) {
     }
 
     fun restoreFromCloud(
-        onRestoreCompleted: (List<FavoriteCity>, List<com.example.db.FavoriteBeach>, Boolean, Boolean) -> Unit
+        onRestoreCompleted: (List<FavoriteCity>, List<com.example.db.FavoriteBeach>, List<com.example.db.FavoriteStation>, Boolean, Boolean) -> Unit
     ) {
         scope.launch {
             _isSyncing.value = true
@@ -252,6 +264,7 @@ class CloudSyncManager(private val context: Context) {
 
             val serverCities = mutableListOf<FavoriteCity>()
             val serverBeaches = mutableListOf<com.example.db.FavoriteBeach>()
+            val serverStations = mutableListOf<com.example.db.FavoriteStation>()
             var isDarkMode = false
             var isCelsius = true
 
@@ -290,6 +303,20 @@ class CloudSyncManager(private val context: Context) {
                         )
                     }
                 }
+
+                val arrS = root.optJSONArray("stations")
+                if (arrS != null) {
+                    for (i in 0 until arrS.length()) {
+                        val obj = arrS.getJSONObject(i)
+                        serverStations.add(
+                            com.example.db.FavoriteStation(
+                                indicativo = obj.getString("indicativo"),
+                                name = obj.getString("name"),
+                                addedAt = obj.getLong("addedAt")
+                            )
+                        )
+                    }
+                }
             } catch (e: Exception) {
                 Log.e("CloudSyncManager", "Parse error", e)
             }
@@ -300,7 +327,7 @@ class CloudSyncManager(private val context: Context) {
             _isSyncing.value = false
 
             withContext(Dispatchers.Main) {
-                onRestoreCompleted(serverCities, serverBeaches, isDarkMode, isCelsius)
+                onRestoreCompleted(serverCities, serverBeaches, serverStations, isDarkMode, isCelsius)
             }
         }
     }

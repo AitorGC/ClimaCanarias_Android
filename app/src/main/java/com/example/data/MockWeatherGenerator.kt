@@ -132,10 +132,17 @@ object MockWeatherGenerator {
             val minOffset = 1.0 * sin((i + 1) * Math.PI / 3.0)
             val dailyMax = baseTemp + 4.0 + maxOffset
             val dailyMin = baseTemp - 3.0 + minOffset
-            val rainProb = when {
-                isLaLaguna -> (30 + 15 * sin(i * Math.PI / 3.0)).toInt().coerceIn(0, 100)
-                isLanzarote -> (2 + sin(i * Math.PI / 4.0) * 8).toInt().coerceIn(0, 100)
-                else -> (10 + sin(i * Math.PI / 4.0) * 15).toInt().coerceIn(0, 100)
+            val (rainProb, peakHour, isRemaining) = if (i == 0) {
+                val remainingToday = hourlyItems.take(24 - currentHour)
+                val peak = remainingToday.maxByOrNull { it.precipitationProbability }
+                Triple(peak?.precipitationProbability ?: 0, peak?.timeString, true)
+            } else {
+                val prob = when {
+                    isLaLaguna -> (30 + 15 * sin(i * Math.PI / 3.0)).toInt().coerceIn(0, 100)
+                    isLanzarote -> (2 + sin(i * Math.PI / 4.0) * 8).toInt().coerceIn(0, 100)
+                    else -> (10 + sin(i * Math.PI / 4.0) * 15).toInt().coerceIn(0, 100)
+                }
+                Triple(prob, null, false)
             }
             
             val dailyCondition = when {
@@ -162,7 +169,12 @@ object MockWeatherGenerator {
                     precipitationProbability = rainProb,
                     condition = dailyCondition,
                     weatherCode = dailyCode,
-                    uvIndexMax = 8.0 + (i % 3)
+                    uvIndexMax = 8.0 + (i % 3),
+                    windSpeedMax = 22.0 + (i % 4) * 3.5,
+                    sunrise = "07:12",
+                    sunset = "20:34",
+                    precipitationPeakHour = peakHour,
+                    isRemainingDayProbability = isRemaining
                 )
             )
         }

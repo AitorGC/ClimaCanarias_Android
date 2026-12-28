@@ -15,9 +15,12 @@ import com.example.data.*
 import com.example.data.InfoPlayasFlag
 import com.example.db.FavoriteCity
 import com.example.db.FavoriteBeach
+import com.example.db.FavoriteStation
 import com.example.repository.BeachRepository
 import com.example.repository.CloudSyncManager
+import com.example.repository.TideMapRepository
 import com.example.repository.WeatherRepository
+import com.example.repository.WindMapRepository
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import android.Manifest
@@ -64,9 +67,14 @@ sealed interface WarningsUiState {
 
 class WeatherViewModel(application: Application) : AndroidViewModel(application) {
     private val repository = WeatherRepository(application)
+    private val windMapRepository = WindMapRepository()
+    private val tideMapRepository = TideMapRepository(repository)
     private val beachRepository = BeachRepository(BeachDatabase.getDatabase(application, viewModelScope).beachDao())
     val cloudSync = CloudSyncManager(application)
     val settingsManager = com.example.repository.SettingsManager(application)
+    val gobCanEmergencyRepository = com.example.repository.GobCanEmergencyRepository(application)
+    val extremeAlertSettings: StateFlow<com.example.data.ExtremeAlertSettings> = settingsManager.extremeSettings
+    val dailyNotificationSettings: StateFlow<com.example.repository.DailyWeatherNotificationSettings> = settingsManager.dailySettings
 
     // UI state flows
     val favorites: StateFlow<List<FavoriteCity>> = repository.allFavorites
@@ -77,6 +85,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         )
 
     val favoriteBeaches: StateFlow<List<FavoriteBeach>> = repository.allFavoriteBeaches
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val favoriteStations: StateFlow<List<FavoriteStation>> = repository.allFavoriteStations
         .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
@@ -106,6 +121,13 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     private val _marineUiState = MutableStateFlow<MarineUiState>(MarineUiState.Idle)
     val marineUiState: StateFlow<MarineUiState> = _marineUiState.asStateFlow()
 
+    // Interactive Wind & Tides Maps UI states (lazy-loaded on subtab open)
+    private val _windMapState = MutableStateFlow<WindMapUiState>(WindMapUiState.Idle)
+    val windMapState: StateFlow<WindMapUiState> = _windMapState.asStateFlow()
+
+    private val _tideMapState = MutableStateFlow<TideMapUiState>(TideMapUiState.Idle)
+    val tideMapState: StateFlow<TideMapUiState> = _tideMapState.asStateFlow()
+
     private val _isCelsius = MutableStateFlow(true)
     val isCelsius: StateFlow<Boolean> = _isCelsius.asStateFlow()
 
@@ -131,6 +153,17 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     private val _warningsUiState = MutableStateFlow<WarningsUiState>(WarningsUiState.Idle)
     val warningsUiState: StateFlow<WarningsUiState> = _warningsUiState.asStateFlow()
 
+    // Gobierno de Canarias (1-1-2) Emergencias UI state
+    private val _gobCanAlertsState = MutableStateFlow<GobCanAlertsUiState>(GobCanAlertsUiState.Idle)
+    val gobCanAlertsState: StateFlow<GobCanAlertsUiState> = _gobCanAlertsState.asStateFlow()
+
+    // Alerta activa de mayor severidad del Gobierno de Canarias para banner superior
+    val activeGobCanAlert: StateFlow<GobCanEmergencyDeclaration?> = _gobCanAlertsState.map { state ->
+        if (state is GobCanAlertsUiState.Success) {
+            state.declarations.firstOrNull { it.isActive && !it.isSupersededOrFinalized && (it.level == GobCanEmergencyLevel.ALERTA_MAXIMA || it.level == GobCanEmergencyLevel.ALERTA || it.level == GobCanEmergencyLevel.EMERGENCIA) }
+        } else null
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), null)
+
     private val _isRefreshing = MutableStateFlow(false)
     val isRefreshing: StateFlow<Boolean> = _isRefreshing.asStateFlow()
 
@@ -139,20 +172,96 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     )
     val selectedIslands: StateFlow<Set<String>> = _selectedIslands.asStateFlow()
 
+    private val _selectedZones = MutableStateFlow<Set<String>>(
+        run {
+            val savedZones = sharedPrefs.getStringSet("selected_zones", null)
+            if (savedZones != null) {
+                savedZones
+            } else {
+                val savedIslands = sharedPrefs.getStringSet("selected_islands", emptySet()) ?: emptySet()
+                savedIslands.flatMap { com.example.util.AemetZoneDetector.ISLAND_TO_ZONES[it] ?: listOf(it) }.toSet()
+            }
+        }
+    )
+    val selectedZones: StateFlow<Set<String>> = _selectedZones.asStateFlow()
 
     private val _isAutoDarkMode = MutableStateFlow(sharedPrefs.getBoolean("auto_dark_mode", false))
     val isAutoDarkMode: StateFlow<Boolean> = _isAutoDarkMode.asStateFlow()
 
     fun toggleIslandSelection(island: String) {
-        val current = _selectedIslands.value.toMutableSet()
-        if (current.contains(island)) {
-            current.remove(island)
+        toggleIslandWithAllZones(island)
+    }
+
+    fun toggleZoneSelection(zoneName: String, island: String) {
+        val currentZones = _selectedZones.value.toMutableSet()
+        if (currentZones.contains(zoneName)) {
+            currentZones.remove(zoneName)
         } else {
-            current.add(island)
+            currentZones.add(zoneName)
         }
-        sharedPrefs.edit().putStringSet("selected_islands", current).apply()
-        _selectedIslands.value = current
-        Log.d("WeatherViewModel", "Updated preferred islands: $current")
+        sharedPrefs.edit().putStringSet("selected_zones", currentZones).apply()
+        _selectedZones.value = currentZones
+
+        val islandZones = com.example.util.AemetZoneDetector.ISLAND_TO_ZONES[island] ?: listOf(zoneName)
+        val hasAnyZone = islandZones.any { currentZones.contains(it) }
+        val currentIslands = _selectedIslands.value.toMutableSet()
+        if (hasAnyZone) {
+            currentIslands.add(island)
+        } else {
+            currentIslands.remove(island)
+        }
+        sharedPrefs.edit().putStringSet("selected_islands", currentIslands).apply()
+        _selectedIslands.value = currentIslands
+
+        if (currentZones.isNotEmpty()) {
+            scheduleBackgroundAlertsCheck()
+            triggerImmediateAemetCheck()
+        }
+    }
+
+    fun toggleIslandWithAllZones(island: String) {
+        val islandZones = com.example.util.AemetZoneDetector.ISLAND_TO_ZONES[island] ?: listOf(island)
+        val currentZones = _selectedZones.value.toMutableSet()
+        val allSelected = islandZones.all { currentZones.contains(it) }
+
+        if (allSelected) {
+            currentZones.removeAll(islandZones.toSet())
+        } else {
+            currentZones.addAll(islandZones)
+        }
+        sharedPrefs.edit().putStringSet("selected_zones", currentZones).apply()
+        _selectedZones.value = currentZones
+
+        val currentIslands = _selectedIslands.value.toMutableSet()
+        if (allSelected) {
+            currentIslands.remove(island)
+        } else {
+            currentIslands.add(island)
+        }
+        sharedPrefs.edit().putStringSet("selected_islands", currentIslands).apply()
+        _selectedIslands.value = currentIslands
+
+        if (currentZones.isNotEmpty()) {
+            scheduleBackgroundAlertsCheck()
+            triggerImmediateAemetCheck()
+        }
+    }
+
+    fun setSelectedIslands(islands: Set<String>) {
+        val zones = islands.flatMap { com.example.util.AemetZoneDetector.ISLAND_TO_ZONES[it] ?: listOf(it) }.toSet()
+        setSelectedZonesAndIslands(zones, islands)
+    }
+
+    fun setSelectedZonesAndIslands(zones: Set<String>, islands: Set<String>) {
+        sharedPrefs.edit().putStringSet("selected_zones", zones).apply()
+        _selectedZones.value = zones
+        sharedPrefs.edit().putStringSet("selected_islands", islands).apply()
+        _selectedIslands.value = islands
+        Log.d("WeatherViewModel", "Set preferred islands: $islands and zones: $zones")
+        if (zones.isNotEmpty() || islands.isNotEmpty()) {
+            scheduleBackgroundAlertsCheck()
+            triggerImmediateAemetCheck()
+        }
     }
 
     private fun updateThemeForAutoMode() {
@@ -209,6 +318,57 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             }
         }
         scheduleBackgroundAlertsCheck()
+        restoreScheduledNotifications()
+        loadWarnings()
+    }
+
+    private fun restoreScheduledNotifications() {
+        viewModelScope.launch {
+            try {
+                // 1. Programar AemetWarningWorker cada 2 horas para las islas seleccionadas
+                com.example.service.AemetWarningWorker.schedule(getApplication())
+
+                // 2. Programar DailyWeatherNotificationWorker para la hora configurada (sin reiniciar delay si ya coincide)
+                val dailySettings = settingsManager.dailySettings.value
+                if (dailySettings.enabled) {
+                    com.example.service.DailyWeatherNotificationWorker.schedule(getApplication(), dailySettings, forceUpdate = false)
+                }
+
+                // 3. Programar AllergyNotificationWorker si hay alergenos o polvo sahariano suscrito
+                val allergySettings = settingsManager.settings.value
+                val hasAnyAllergen = allergySettings.allergyGrass || allergySettings.allergyOlive ||
+                        allergySettings.allergyMugwort || allergySettings.allergyAlder ||
+                        allergySettings.allergyBirch || allergySettings.allergyRagweed ||
+                        allergySettings.sensitiveToDust
+                if (hasAnyAllergen) {
+                    com.example.service.AllergyNotificationWorker.schedule(getApplication())
+                }
+
+                // 4. Programar ExtremeWeatherWorker si esta activo
+                val extremeSettings = settingsManager.extremeSettings.value
+                if (extremeSettings.enabled) {
+                    com.example.service.ExtremeWeatherWorker.schedule(getApplication())
+                }
+            } catch (e: Exception) {
+                android.util.Log.e("WeatherViewModel", "Error restoring notifications in init", e)
+            }
+        }
+    }
+
+        fun triggerImmediateAemetCheck() {
+        try {
+            val workRequest = androidx.work.OneTimeWorkRequestBuilder<com.example.service.AemetWarningWorker>()
+                .setConstraints(
+                    androidx.work.Constraints.Builder()
+                        .setRequiredNetworkType(androidx.work.NetworkType.CONNECTED)
+                        .build()
+                )
+                .build()
+            androidx.work.WorkManager.getInstance(getApplication()).enqueue(workRequest)
+            Log.d("WeatherViewModel", "Triggered immediate background check for AEMET warnings")
+        } catch (e: Exception) {
+            Log.e("WeatherViewModel", "Failed to trigger immediate AEMET check", e)
+        }
     }
 
     fun scheduleBackgroundAlertsCheck() {
@@ -218,7 +378,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 .setRequiredNetworkType(NetworkType.CONNECTED)
                 .build()
             
-            val workRequest = PeriodicWorkRequestBuilder<com.example.service.AemetWarningWorker>(1, TimeUnit.HOURS)
+            val workRequest = PeriodicWorkRequestBuilder<com.example.service.AemetWarningWorker>(2, TimeUnit.HOURS)
                 .setConstraints(constraints)
                 .build()
                 
@@ -227,8 +387,94 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 ExistingPeriodicWorkPolicy.KEEP,
                 workRequest
             )
+
+            // Programar worker de condiciones meteorológicas extremas para municipios favoritos
+            if (extremeAlertSettings.value.enabled) {
+                com.example.service.ExtremeWeatherWorker.schedule(getApplication())
+            }
+
+            // Programar notificación diaria si está habilitada (idempotente)
+            if (dailyNotificationSettings.value.enabled) {
+                com.example.service.DailyWeatherNotificationWorker.schedule(getApplication(), dailyNotificationSettings.value, forceUpdate = false)
+            }
+            // Programar comprobación periódica de alérgenos si el usuario tiene suscripciones activas
+            val allergySettings = settingsManager.settings.value
+            val hasAnyAllergen = allergySettings.allergyGrass || allergySettings.allergyOlive ||
+                    allergySettings.allergyMugwort || allergySettings.allergyAlder ||
+                    allergySettings.allergyBirch || allergySettings.allergyRagweed ||
+                    allergySettings.sensitiveToDust
+            if (hasAnyAllergen) {
+                com.example.service.AllergyNotificationWorker.schedule(getApplication())
+            }
         } catch (e: Exception) {
             Log.e("WeatherViewModel", "Failed to schedule background alerts check", e)
+        }
+    }
+
+    fun updateExtremeAlertSettings(settings: com.example.data.ExtremeAlertSettings) {
+        settingsManager.saveExtremeSettings(settings)
+        if (settings.enabled) {
+            com.example.service.ExtremeWeatherWorker.schedule(getApplication())
+        } else {
+            com.example.service.ExtremeWeatherWorker.cancel(getApplication())
+        }
+    }
+
+    fun updateDailyNotificationSettings(settings: com.example.repository.DailyWeatherNotificationSettings) {
+        settingsManager.saveDailySettings(settings)
+        if (settings.enabled) {
+            com.example.service.DailyWeatherNotificationWorker.clearDailySentDeduplication(getApplication())
+            com.example.service.DailyWeatherNotificationWorker.schedule(getApplication(), settings, forceUpdate = true)
+        } else {
+            com.example.service.DailyWeatherNotificationWorker.cancel(getApplication())
+        }
+    }
+
+    fun selectCityByNameOrCoords(cityName: String?, lat: Double?, lon: Double?) {
+        if (cityName.isNullOrBlank()) return
+        viewModelScope.launch {
+            val currentFavs = favorites.value
+            val match = currentFavs.firstOrNull { it.name.equals(cityName, ignoreCase = true) }
+                ?: if (lat != null && lon != null) {
+                    currentFavs.firstOrNull { Math.abs(it.latitude - lat) < 0.05 && Math.abs(it.longitude - lon) < 0.05 }
+                } else null
+
+            if (match != null) {
+                selectCity(match)
+            } else if (lat != null && lon != null) {
+                val tempCity = com.example.db.FavoriteCity(name = cityName, latitude = lat, longitude = lon)
+                selectCity(tempCity)
+            }
+        }
+    }
+
+    fun sendTestExtremeNotification(context: Context) {
+        val currentCity = _selectedCity.value
+        val name = currentCity?.name ?: "Santa Cruz de Tenerife"
+        val lat = currentCity?.latitude ?: 28.4636
+        val lon = currentCity?.longitude ?: -16.2518
+        com.example.service.ExtremeWeatherWorker.sendTestNotification(context, name, lat, lon)
+    }
+
+    fun sendTestDailyNotification(context: Context) {
+        viewModelScope.launch {
+            try {
+                val currentCity = _selectedCity.value ?: favorites.value.firstOrNull() ?: com.example.db.FavoriteCity(
+                    name = "Las Palmas de GC",
+                    latitude = 28.1235,
+                    longitude = -15.4362
+                )
+                val weather = repository.fetchWeather(currentCity.name, currentCity.latitude, currentCity.longitude)
+                com.example.service.DailyWeatherNotificationWorker.postDailyWeatherNotification(
+                    context = context,
+                    cityName = currentCity.name,
+                    weather = weather,
+                    notificationId = com.example.service.DailyWeatherNotificationWorker.NOTIFICATION_ID,
+                    requestCode = 2002
+                )
+            } catch (e: Exception) {
+                android.util.Log.e("WeatherViewModel", "Error sending test daily notification", e)
+            }
         }
     }
 
@@ -239,9 +485,44 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     fun selectBeachId(id: String) {
         viewModelScope.launch {
-            val beachEntity = beachRepository.getBeachDetailsById(id)
-            _selectedBeach.value = beachEntity
-            fetchMarineWeatherForBeach(beachEntity)
+            try {
+                val beachEntity = beachRepository.getBeachDetailsById(id)
+                com.example.service.ErrorControlService.recordBreadcrumb("USER", "Playa seleccionada: ${beachEntity.nombre}")
+                _selectedBeach.value = beachEntity
+                fetchMarineWeatherForBeach(beachEntity)
+            } catch (e: Exception) {
+                Log.w("WeatherVM", "Could not load beach $id", e)
+            }
+        }
+    }
+
+    fun loadWindMap(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _windMapState.value is WindMapUiState.Loading) return
+        viewModelScope.launch {
+            if (_windMapState.value !is WindMapUiState.Success || forceRefresh) {
+                _windMapState.value = WindMapUiState.Loading
+            }
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Cargando mapa de viento Canarias")
+            val result = windMapRepository.fetchWindMapData(forceRefresh)
+            _windMapState.value = result.fold(
+                onSuccess = { WindMapUiState.Success(it) },
+                onFailure = { WindMapUiState.Error(it.message ?: "No se pudieron obtener los datos de viento") }
+            )
+        }
+    }
+
+    fun loadTideMap(forceRefresh: Boolean = false) {
+        if (!forceRefresh && _tideMapState.value is TideMapUiState.Loading) return
+        viewModelScope.launch {
+            if (_tideMapState.value !is TideMapUiState.Success || forceRefresh) {
+                _tideMapState.value = TideMapUiState.Loading
+            }
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Cargando mapa de mareas Canarias")
+            val result = tideMapRepository.fetchTideMapData(forceRefresh)
+            _tideMapState.value = result.fold(
+                onSuccess = { TideMapUiState.Success(it) },
+                onFailure = { TideMapUiState.Error(it.message ?: "No se pudieron obtener los datos de mareas") }
+            )
         }
     }
     
@@ -255,6 +536,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
 
     fun fetchMarineWeatherForBeach(beach: BeachEntity): kotlinx.coroutines.Job {
         return viewModelScope.launch {
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Cargando datos marítimos: ${beach.nombre}")
             _marineUiState.value = MarineUiState.Loading
             try {
                 val (data, tides) = repository.fetchMarineWeather(beach.lat, beach.lng)
@@ -286,6 +568,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 }
             } catch (e: Exception) {
                 Log.e("WeatherVM", "Marine Error", e)
+                com.example.service.ErrorControlService.reportCriticalError("Datos Marítimos (${beach.nombre})", e)
                 _marineUiState.value = MarineUiState.Error("Error: ${e.message}")
             }
         }
@@ -294,11 +577,14 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     fun selectCity(city: FavoriteCity) {
         _selectedCity.value = city
         sharedPrefs.edit().putString("last_selected_city", city.name).apply()
+        com.example.service.ErrorControlService.recordBreadcrumb("USER", "Localidad seleccionada: ${city.name}")
+        com.example.service.ErrorControlService.updateActiveContext("Localidad: ${city.name} (Tema oscuro=${_isDarkTheme.value})")
         fetchWeatherForCity(city)
     }
 
     fun fetchWeatherForCity(city: FavoriteCity): kotlinx.coroutines.Job {
         return viewModelScope.launch {
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Cargando previsión: ${city.name}")
             _weatherUiState.value = WeatherUiState.Loading
             _aemetAlert.value = null
             try {
@@ -308,6 +594,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                 evaluateAemetAlerts(data)
             } catch (e: Exception) {
                 Log.e("WeatherVM", "Weather fetch error", e)
+                com.example.service.ErrorControlService.reportCriticalError("Previsión Principal (${city.name})", e)
                 _weatherUiState.value = WeatherUiState.Error("Error: ${e.message}")
             }
         }
@@ -509,6 +796,18 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun addFavoriteStation(indicativo: String, name: String) {
+        viewModelScope.launch {
+            repository.addFavoriteStation(indicativo, name)
+        }
+    }
+
+    fun removeFavoriteStation(station: FavoriteStation) {
+        viewModelScope.launch {
+            repository.removeFavoriteStation(station)
+        }
+    }
+
     fun restorePredefinedCities() {
         viewModelScope.launch {
             repository.restorePredefinedCities()
@@ -548,16 +847,18 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
         cloudSync.saveToCloud(
             favorites.value,
             favoriteBeaches.value,
+            favoriteStations.value,
             _isDarkTheme.value,
             _isCelsius.value
         )
     }
 
     fun triggerRestoreFromCloud() {
-        cloudSync.restoreFromCloud { cities, beaches, isDarkMode, isCelsius ->
+        cloudSync.restoreFromCloud { cities, beaches, stations, isDarkMode, isCelsius ->
             viewModelScope.launch {
                 repository.replaceFavorites(cities)
                 repository.replaceFavoriteBeaches(beaches)
+                repository.replaceFavoriteStations(stations)
                 _isDarkTheme.value = isDarkMode
                 _isCelsius.value = isCelsius
             }
@@ -571,7 +872,7 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
             if (count == 0) {
                 triggerRestoreFromCloud()
             } else {
-                cloudSync.restoreFromCloud { remoteCities, remoteBeaches, cloudIsDarkMode, cloudIsCelsius ->
+                cloudSync.restoreFromCloud { remoteCities, remoteBeaches, remoteStations, cloudIsDarkMode, cloudIsCelsius ->
                     viewModelScope.launch {
                         val currentCities = favorites.value
                         val mergedList = (currentCities + remoteCities).distinctBy { it.name }
@@ -581,36 +882,60 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
                         val mergedBeaches = (currentBeaches + remoteBeaches).distinctBy { it.id }
                         repository.replaceFavoriteBeaches(mergedBeaches)
 
+                        val currentStations = favoriteStations.value
+                        val mergedStations = (currentStations + remoteStations).distinctBy { it.indicativo }
+                        repository.replaceFavoriteStations(mergedStations)
+
                         _isDarkTheme.value = cloudIsDarkMode
                         _isCelsius.value = cloudIsCelsius
-                        cloudSync.saveToCloud(mergedList, mergedBeaches, cloudIsDarkMode, cloudIsCelsius)
+                        cloudSync.saveToCloud(mergedList, mergedBeaches, mergedStations, cloudIsDarkMode, cloudIsCelsius)
                     }
                 }
             }
         }
     }
-
     fun loadWarnings() {
         viewModelScope.launch {
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Consultando avisos AEMET")
             _warningsUiState.value = WarningsUiState.Loading
             try {
                 val apiKey = com.example.security.AemetCredentialManager.getAemetApiKey()
                 val warningsList = repository.fetchAemetWarnings(apiKey)
                 _warningsUiState.value = WarningsUiState.Success(warningsList)
             } catch (e: Exception) {
+                com.example.service.ErrorControlService.reportCriticalError("Avisos AEMET", e)
                 _warningsUiState.value = WarningsUiState.Error("Error: ${e.message}")
+            }
+        }
+        loadGobCanAlerts()
+    }
+
+    fun loadGobCanAlerts(forceRefresh: Boolean = false) {
+        viewModelScope.launch {
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Consultando emergencias GobCan 1-1-2")
+            _gobCanAlertsState.value = GobCanAlertsUiState.Loading
+            try {
+                val declarations = gobCanEmergencyRepository.getEmergencyDeclarations(forceRefresh)
+                val sdf = java.text.SimpleDateFormat("HH:mm 'h'", java.util.Locale("es", "ES"))
+                val lastUpdated = sdf.format(java.util.Date())
+                _gobCanAlertsState.value = GobCanAlertsUiState.Success(declarations, lastUpdated)
+            } catch (e: Exception) {
+                com.example.service.ErrorControlService.reportCriticalError("Emergencias GobCan 1-1-2", e)
+                _gobCanAlertsState.value = GobCanAlertsUiState.Error("Error al consultar emergencias del Gobierno de Canarias: ${e.message}")
             }
         }
     }
 
     fun loadAemetStations() {
         viewModelScope.launch {
+            com.example.service.ErrorControlService.recordBreadcrumb("API", "Consultando estaciones AEMET")
             _aemetStationsUiState.value = AemetStationsUiState.Loading
             try {
                 val apiKey = com.example.security.AemetCredentialManager.getAemetApiKey()
                 val list = repository.fetchAemetStations(apiKey)
                 _aemetStationsUiState.value = AemetStationsUiState.Success(list)
             } catch (e: Exception) {
+                com.example.service.ErrorControlService.reportCriticalError("Estaciones AEMET", e)
                 _aemetStationsUiState.value = AemetStationsUiState.Error("Error: ${e.message}")
             }
         }
@@ -706,7 +1031,6 @@ class WeatherViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun isWarningActive(warning: AemetWarningDomainData): Boolean {
-        // Just a stub since we are rewriting
-        return true
+        return com.example.util.CanaryIslandDetector.isWarningActive(warning)
     }
 }

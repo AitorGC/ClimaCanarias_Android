@@ -22,7 +22,8 @@ data class DailyWeather(
     @Json(name = "precipitation_probability_max") val precipitationProbabilityMax: List<Int>?,
     val sunrise: List<String>?,
     val sunset: List<String>?,
-    @Json(name = "uv_index_max") val uvIndexMax: List<Double>?
+    @Json(name = "uv_index_max") val uvIndexMax: List<Double>?,
+    @Json(name = "wind_speed_10m_max") val windSpeedMax: List<Double>?
 )
 
 @JsonClass(generateAdapter = true)
@@ -224,7 +225,12 @@ data class DailyForecastItem(
     val precipitationProbability: Int,
     val condition: WeatherCondition,
     val weatherCode: Int,
-    val uvIndexMax: Double? = null
+    val uvIndexMax: Double? = null,
+    val windSpeedMax: Double? = null,
+    val sunrise: String? = null,
+    val sunset: String? = null,
+    val precipitationPeakHour: String? = null,
+    val isRemainingDayProbability: Boolean = false
 )
 
 data class WeatherDomainData(

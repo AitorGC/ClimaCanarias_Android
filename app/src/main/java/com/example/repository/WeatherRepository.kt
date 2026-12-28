@@ -1,11 +1,14 @@
 package com.example.repository
 
 import android.content.Context
+import org.json.JSONArray
+import org.json.JSONObject
 import android.util.Log
 import com.example.data.*
 import com.example.db.FavoriteDatabase
 import com.example.db.FavoriteCity
 import com.example.db.FavoriteBeach
+import com.example.db.FavoriteStation
 import com.example.db.WeatherCacheEntity
 import com.squareup.moshi.Types
 import kotlinx.coroutines.Dispatchers
@@ -19,28 +22,178 @@ class WeatherRepository(context: Context) {
 
     val allFavorites: Flow<List<FavoriteCity>> = dao.getAllFavorites()
     val allFavoriteBeaches: Flow<List<FavoriteBeach>> = dao.getAllFavoriteBeaches()
+    val allFavoriteStations: Flow<List<FavoriteStation>> = dao.getAllFavoriteStations()
 
     // Flag for active connection status
     var isConnected: Boolean = true
 
+    private val backupPrefs = context.getSharedPreferences("favorites_redundancy_backup", Context.MODE_PRIVATE)
+
     suspend fun initializePredefinedCitiesIfEmpty() {
         withContext(Dispatchers.IO) {
             try {
+                // 1. Restore cities if empty
                 if (dao.getCount() == 0) {
-                    val initialList = listOf(
-                        FavoriteCity(name = "Las Palmas de GC", latitude = 28.1235, longitude = -15.4362, isPredefined = true),
-                        FavoriteCity(name = "Santa Cruz de Tenerife", latitude = 28.4636, longitude = -16.2518, isPredefined = true),
-                        FavoriteCity(name = "La Laguna", latitude = 28.4874, longitude = -16.3159, isPredefined = true),
-                        FavoriteCity(name = "Arrecife (Lanzarote)", latitude = 28.9630, longitude = -13.5501, isPredefined = true)
-                    )
-                    for (city in initialList) {
-                        dao.insertFavorite(city)
+                    val backupCities = loadBackupCities()
+                    if (backupCities.isNotEmpty()) {
+                        for (city in backupCities) {
+                            dao.insertFavorite(city)
+                        }
+                    } else {
+                        val initialList = listOf(
+                            FavoriteCity(name = "Las Palmas de GC", latitude = 28.1235, longitude = -15.4362, isPredefined = true),
+                            FavoriteCity(name = "Santa Cruz de Tenerife", latitude = 28.4636, longitude = -16.2518, isPredefined = true),
+                            FavoriteCity(name = "La Laguna", latitude = 28.4874, longitude = -16.3159, isPredefined = true),
+                            FavoriteCity(name = "Arrecife (Lanzarote)", latitude = 28.9630, longitude = -13.5501, isPredefined = true)
+                        )
+                        for (city in initialList) {
+                            dao.insertFavorite(city)
+                        }
                     }
+                } else {
+                    saveBackupCities(dao.getFavoritesListSync())
+                }
+
+                // 2. Restore beaches if empty in Room but present in redundancy backup
+                val existingBeaches = dao.getFavoriteBeachesSync()
+                if (existingBeaches.isEmpty()) {
+                    val backupBeaches = loadBackupBeaches()
+                    for (beach in backupBeaches) {
+                        dao.insertFavoriteBeach(beach)
+                    }
+                } else {
+                    saveBackupBeaches(existingBeaches)
+                }
+
+                // 3. Restore stations if empty in Room but present in redundancy backup
+                val existingStations = dao.getFavoriteStationsSync()
+                if (existingStations.isEmpty()) {
+                    val backupStations = loadBackupStations()
+                    for (station in backupStations) {
+                        dao.insertFavoriteStation(station)
+                    }
+                } else {
+                    saveBackupStations(existingStations)
                 }
             } catch (e: Exception) {
                 Log.e("WeatherRepository", "Error initializing Room favorites", e)
             }
         }
+    }
+
+    private fun saveBackupCities(cities: List<FavoriteCity>) {
+        try {
+            val arr = JSONArray()
+            cities.forEach {
+                val obj = JSONObject()
+                obj.put("name", it.name)
+                obj.put("latitude", it.latitude)
+                obj.put("longitude", it.longitude)
+                obj.put("isPredefined", it.isPredefined)
+                obj.put("addedAt", it.addedAt)
+                arr.put(obj)
+            }
+            backupPrefs.edit().putString("backup_cities", arr.toString()).apply()
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error saving backup cities", e)
+        }
+    }
+
+    private fun loadBackupCities(): List<FavoriteCity> {
+        val list = mutableListOf<FavoriteCity>()
+        try {
+            val json = backupPrefs.getString("backup_cities", null) ?: return emptyList()
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    FavoriteCity(
+                        name = obj.getString("name"),
+                        latitude = obj.getDouble("latitude"),
+                        longitude = obj.getDouble("longitude"),
+                        isPredefined = obj.optBoolean("isPredefined", false),
+                        addedAt = obj.optLong("addedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error loading backup cities", e)
+        }
+        return list
+    }
+
+    private fun saveBackupBeaches(beaches: List<FavoriteBeach>) {
+        try {
+            val arr = JSONArray()
+            beaches.forEach {
+                val obj = JSONObject()
+                obj.put("id", it.id)
+                obj.put("name", it.name)
+                obj.put("addedAt", it.addedAt)
+                arr.put(obj)
+            }
+            backupPrefs.edit().putString("backup_beaches", arr.toString()).apply()
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error saving backup beaches", e)
+        }
+    }
+
+    private fun loadBackupBeaches(): List<FavoriteBeach> {
+        val list = mutableListOf<FavoriteBeach>()
+        try {
+            val json = backupPrefs.getString("backup_beaches", null) ?: return emptyList()
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    FavoriteBeach(
+                        id = obj.getString("id"),
+                        name = obj.getString("name"),
+                        addedAt = obj.optLong("addedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error loading backup beaches", e)
+        }
+        return list
+    }
+
+    private fun saveBackupStations(stations: List<FavoriteStation>) {
+        try {
+            val arr = JSONArray()
+            stations.forEach {
+                val obj = JSONObject()
+                obj.put("indicativo", it.indicativo)
+                obj.put("name", it.name)
+                obj.put("addedAt", it.addedAt)
+                arr.put(obj)
+            }
+            backupPrefs.edit().putString("backup_stations", arr.toString()).apply()
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error saving backup stations", e)
+        }
+    }
+
+    private fun loadBackupStations(): List<FavoriteStation> {
+        val list = mutableListOf<FavoriteStation>()
+        try {
+            val json = backupPrefs.getString("backup_stations", null) ?: return emptyList()
+            val arr = JSONArray(json)
+            for (i in 0 until arr.length()) {
+                val obj = arr.getJSONObject(i)
+                list.add(
+                    FavoriteStation(
+                        indicativo = obj.getString("indicativo"),
+                        name = obj.getString("name"),
+                        addedAt = obj.optLong("addedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+        } catch (e: Exception) {
+            Log.e("WeatherRepository", "Error loading backup stations", e)
+        }
+        return list
     }
 
     suspend fun addFavorite(name: String, latitude: Double, longitude: Double) {
@@ -53,12 +206,14 @@ class WeatherRepository(context: Context) {
                     isSynced = false
                 )
             )
+            saveBackupCities(dao.getFavoritesListSync())
         }
     }
 
     suspend fun removeFavorite(city: FavoriteCity) {
         withContext(Dispatchers.IO) {
             dao.deleteFavorite(city)
+            saveBackupCities(dao.getFavoritesListSync())
         }
     }
 
@@ -102,6 +257,7 @@ class WeatherRepository(context: Context) {
                 for (city in list) {
                     dao.insertFavorite(city.copy(id = 0)) // Give it auto-generate ID
                 }
+                saveBackupCities(list)
             } catch (e: Exception) {
                 Log.e("WeatherRepository", "Error replacing favorites", e)
             }
@@ -176,10 +332,15 @@ class WeatherRepository(context: Context) {
                     }
                 }
 
-                Pair(marineData, tides)
+                val resultPair = Pair(marineData, tides)
+                if (tides.isNotEmpty()) {
+                    marineCache[cacheKey] = Pair(System.currentTimeMillis(), resultPair)
+                }
+                resultPair
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w("WeatherRepository", "Error fetching marine weather", e)
+                com.example.service.ErrorControlService.reportCriticalError("Repositorio Marítimo", e)
                 Pair(null, emptyList())
             }
         }
@@ -397,6 +558,7 @@ class WeatherRepository(context: Context) {
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w("WeatherRepository", "Error fetching AEMET ATOM warnings", e)
+                com.example.service.ErrorControlService.reportCriticalError("Avisos ATOM AEMET", e)
                 emptyList() // Return empty list to prevent crash
             }
         }
@@ -442,6 +604,7 @@ class WeatherRepository(context: Context) {
                 } catch (e: Exception) {
                     if (e is kotlinx.coroutines.CancellationException) throw e
                     Log.w("WeatherRepository", "AEMET OpenData stations query failed (falling back to official Canary catalog): ${e.message}")
+                    com.example.service.ErrorControlService.reportCriticalError("Catálogo Estaciones AEMET", e)
                 }
             }
             // Return comprehensive official Canary Islands AEMET stations catalog
@@ -672,6 +835,7 @@ class WeatherRepository(context: Context) {
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 Log.w("WeatherRepository", "Network fetch failed or offline. Checking Room database cache. Msg: ${e.message}")
+                com.example.service.ErrorControlService.reportCriticalError("Previsión Meteorológica ($cityName)", e)
                 
                 // 1. Try Room Database persistence
                 val roomCachedData = getCachedWeatherFromRoom(cityName, lat, lng)
@@ -792,34 +956,42 @@ class WeatherRepository(context: Context) {
             calimaAlertMessage = calimaAlertMessage
         )
 
-        // Compile daily 7-day forecast
+        // Compile daily 7-day forecast using Open-Meteo's Atlantic/Canary current timestamp
         val dailyItems = ArrayList<DailyForecastItem>()
+        val apiDateSdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
+        val currentApiDate = current.time.substringBefore("T")
+        val tomorrowApiDate = runCatching {
+            val parsedCurrent = apiDateSdf.parse(currentApiDate)
+            if (parsedCurrent != null) {
+                val cal = java.util.Calendar.getInstance()
+                cal.time = parsedCurrent
+                cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+                apiDateSdf.format(cal.time)
+            } else null
+        }.getOrNull()
+
+        val hourlyTimes = weather.hourly?.time.orEmpty()
+        val hourlyRainProbs = weather.hourly?.precipitationProbability.orEmpty()
+
         weather.daily?.let { d ->
             val totalDays = d.time.size
             for (i in 0 until totalDays) {
-                val rawDate = d.time[i] // e.g. "2026-05-27"
+                val rawDate = d.time[i] // e.g. "2026-12-21"
+                val isToday = rawDate == currentApiDate
                 val dateLabel = try {
-                    val sdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
-                    val parsedDate = sdf.parse(rawDate)
-                    if (parsedDate != null) {
-                        val todaySdf = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.getDefault())
-                        val todayStr = todaySdf.format(java.util.Date())
-                        
-                        val calendar = java.util.Calendar.getInstance()
-                        calendar.add(java.util.Calendar.DAY_OF_YEAR, 1)
-                        val tomorrowStr = todaySdf.format(calendar.time)
-
-                        when (rawDate) {
-                            todayStr -> "Hoy"
-                            tomorrowStr -> "Mañana"
-                            else -> {
-                                val outSdf = java.text.SimpleDateFormat("EEEE", java.util.Locale("es", "ES"))
+                    when {
+                        isToday -> "Hoy"
+                        rawDate == tomorrowApiDate -> "Mañana"
+                        else -> {
+                            val parsedDate = apiDateSdf.parse(rawDate)
+                            if (parsedDate != null) {
+                                val outSdf = java.text.SimpleDateFormat("EEEE", java.util.Locale.forLanguageTag("es-ES"))
                                 val formatted = outSdf.format(parsedDate)
                                 formatted.replaceFirstChar { if (it.isLowerCase()) it.titlecase(java.util.Locale.getDefault()) else it.toString() }
+                            } else {
+                                rawDate
                             }
                         }
-                    } else {
-                        rawDate
                     }
                 } catch (e: Exception) {
                     rawDate
@@ -837,15 +1009,30 @@ class WeatherRepository(context: Context) {
                     else -> WeatherCondition.SUNNY
                 }
 
+                val rainEstimate = computeDailyRainEstimate(
+                    targetDate = rawDate,
+                    currentTimeIso = current.time,
+                    hourlyTimes = hourlyTimes,
+                    hourlyProbabilities = hourlyRainProbs,
+                    fallbackDailyMax = d.precipitationProbabilityMax?.getOrNull(i) ?: 0
+                )
+
+                val sunriseFormatted = d.sunrise?.getOrNull(i)?.substringAfter("T")
+                val sunsetFormatted = d.sunset?.getOrNull(i)?.substringAfter("T")
                 dailyItems.add(
                     DailyForecastItem(
                         dateString = dateLabel,
                         maxTemp = d.temperatureMax[i],
                         minTemp = d.temperatureMin[i],
-                        precipitationProbability = d.precipitationProbabilityMax?.getOrNull(i) ?: 0,
+                        precipitationProbability = rainEstimate.probability,
                         condition = dailyCond,
                         weatherCode = d.weatherCode[i],
-                        uvIndexMax = d.uvIndexMax?.getOrNull(i)
+                        uvIndexMax = d.uvIndexMax?.getOrNull(i),
+                        windSpeedMax = d.windSpeedMax?.getOrNull(i),
+                        sunrise = sunriseFormatted,
+                        sunset = sunsetFormatted,
+                        precipitationPeakHour = rainEstimate.peakHour,
+                        isRemainingDayProbability = rainEstimate.isRemainingToday
                     )
                 )
             }
@@ -875,12 +1062,14 @@ class WeatherRepository(context: Context) {
     suspend fun addFavoriteBeach(id: String, name: String) {
         withContext(Dispatchers.IO) {
             dao.insertFavoriteBeach(FavoriteBeach(id = id, name = name))
+            saveBackupBeaches(dao.getFavoriteBeachesSync())
         }
     }
 
     suspend fun removeFavoriteBeach(beach: FavoriteBeach) {
         withContext(Dispatchers.IO) {
             dao.deleteFavoriteBeach(beach)
+            saveBackupBeaches(dao.getFavoriteBeachesSync())
         }
     }
 
@@ -890,6 +1079,31 @@ class WeatherRepository(context: Context) {
             for (beach in beaches) {
                 dao.insertFavoriteBeach(beach)
             }
+            saveBackupBeaches(beaches)
+        }
+    }
+
+    suspend fun addFavoriteStation(indicativo: String, name: String) {
+        withContext(Dispatchers.IO) {
+            dao.insertFavoriteStation(FavoriteStation(indicativo = indicativo, name = name))
+            saveBackupStations(dao.getFavoriteStationsSync())
+        }
+    }
+
+    suspend fun removeFavoriteStation(station: FavoriteStation) {
+        withContext(Dispatchers.IO) {
+            dao.deleteFavoriteStation(station)
+            saveBackupStations(dao.getFavoriteStationsSync())
+        }
+    }
+
+    suspend fun replaceFavoriteStations(stations: List<FavoriteStation>) {
+        withContext(Dispatchers.IO) {
+            dao.deleteAllFavoriteStations()
+            for (station in stations) {
+                dao.insertFavoriteStation(station)
+            }
+            saveBackupStations(stations)
         }
     }
 
@@ -1007,5 +1221,66 @@ class WeatherRepository(context: Context) {
 
     private fun buildCacheKey(cityName: String, lat: Double, lng: Double): String {
         return "${cityName.trim().lowercase().replace(" ", "_")}_${String.format(java.util.Locale.US, "%.3f", lat)}_${String.format(java.util.Locale.US, "%.3f", lng)}"
+    }
+
+    internal data class DailyRainEstimate(
+        val probability: Int,
+        val peakHour: String? = null,
+        val isRemainingToday: Boolean = false
+    )
+
+    companion object {
+        /**
+         * Calcula la probabilidad de lluvia más representativa para cada día:
+         * - Para "Hoy": toma el máximo únicamente desde la hora actual en curso hasta las 23:00
+         *   (descartando lluvias ya pasadas de la madrugada/mañana).
+         * - Para días futuros: toma el máximo de sus 24 horas (con fallback al valor diario de la API).
+         */
+        internal fun computeDailyRainEstimate(
+            targetDate: String,
+            currentTimeIso: String,
+            hourlyTimes: List<String>,
+            hourlyProbabilities: List<Int>,
+            fallbackDailyMax: Int
+        ): DailyRainEstimate {
+            val currentDate = currentTimeIso.substringBefore("T")
+            val isToday = targetDate == currentDate
+            val currentHourPrefix = if (isToday && currentTimeIso.contains("T")) {
+                val hourPart = currentTimeIso.substringAfter("T").substringBefore(":").padStart(2, '0')
+                "${currentDate}T${hourPart}:00"
+            } else {
+                null
+            }
+
+            val maxCount = minOf(hourlyTimes.size, hourlyProbabilities.size)
+            var bestProb: Int? = null
+            var bestHour: String? = null
+
+            for (idx in 0 until maxCount) {
+                val timeIso = hourlyTimes[idx]
+                if (!timeIso.startsWith(targetDate)) continue
+                if (currentHourPrefix != null && timeIso < currentHourPrefix) continue
+
+                val prob = hourlyProbabilities[idx].coerceIn(0, 100)
+                if (bestProb == null || prob > bestProb) {
+                    bestProb = prob
+                    bestHour = timeIso.substringAfter("T", missingDelimiterValue = "").ifBlank { null }
+                }
+            }
+
+            return if (bestProb != null) {
+                DailyRainEstimate(
+                    probability = bestProb,
+                    peakHour = if (bestProb > 0) bestHour else null,
+                    isRemainingToday = isToday
+                )
+            } else {
+                DailyRainEstimate(
+                    probability = fallbackDailyMax.coerceIn(0, 100),
+                    peakHour = null,
+                    isRemainingToday = isToday
+                )
+            }
+        }
     }
 }

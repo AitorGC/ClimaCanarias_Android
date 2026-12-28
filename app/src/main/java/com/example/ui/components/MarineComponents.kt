@@ -42,6 +42,7 @@ import androidx.compose.material.icons.filled.ArrowUpward
 import androidx.compose.material.icons.filled.ArrowDownward
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -1264,7 +1265,9 @@ fun BeachDetailsCard(
                         text = beach.nombre,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
-                        color = onSurfaceColor
+                        color = onSurfaceColor,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1273,7 +1276,9 @@ fun BeachDetailsCard(
                         Text(
                             text = beach.municipio,
                             fontSize = 14.sp,
-                            color = if (isDarkTheme) Color.LightGray else Color.DarkGray
+                            color = if (isDarkTheme) Color.LightGray else Color.DarkGray,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (uvValue != null) {
                             UvBadgeMini(uvValue = uvValue)

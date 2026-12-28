@@ -5,11 +5,13 @@ import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.widget.RemoteViews
 import com.example.MainActivity
 import com.example.R
 import com.example.data.AirQualityData
 import com.example.data.CalimaSeverity
+import com.example.data.HourlyForecastItem
 import com.example.data.WeatherCondition
 import com.example.data.WeatherDomainData
 import com.example.db.FavoriteBeach
@@ -22,10 +24,10 @@ object WidgetDataUpdater {
 
     private const val PREFS_NAME = "climacanarias_widgets_prefs"
 
-    // 1. Save Weather Summary
+    // 1. Guardar resumen meteorológico y previsión horaria
     fun saveWeatherSummary(context: Context, data: WeatherDomainData) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
+        val editor = prefs.edit()
             .putString("weather_city", data.cityName)
             .putFloat("weather_temp", data.temperatureCelsius.toFloat())
             .putFloat("weather_humidity", data.humidity.toFloat())
@@ -35,15 +37,30 @@ object WidgetDataUpdater {
             .putFloat("weather_max", data.dailyForecast.firstOrNull()?.maxTemp?.toFloat() ?: (data.temperatureCelsius + 2).toFloat())
             .putFloat("weather_min", data.dailyForecast.firstOrNull()?.minTemp?.toFloat() ?: (data.temperatureCelsius - 4).toFloat())
             .putLong("weather_time", System.currentTimeMillis())
-            .apply()
+
+        // Guardar hasta 4 horas para el widget extendido
+        val hourlyList = data.hourlyForecast.take(4)
+        for (i in 0 until 4) {
+            val item = hourlyList.getOrNull(i)
+            if (item != null) {
+                editor.putString("weather_h_${i}_time", item.timeString)
+                editor.putFloat("weather_h_${i}_temp", item.temperature.toFloat())
+            } else {
+                editor.putString("weather_h_${i}_time", "--:--")
+                editor.putFloat("weather_h_${i}_temp", data.temperatureCelsius.toFloat())
+            }
+        }
+        editor.apply()
 
         data.airQuality?.let { saveAirQuality(context, data.cityName, it) }
 
         updateWeatherWidget(context)
+        updateWeatherCompactWidget(context)
+        updateWeatherAndAlertsWidget(context)
         updateAirQualityWidget(context)
     }
 
-    // 2. Save Air Quality & Calima
+    // 2. Guardar Calidad del Aire y Calima
     fun saveAirQuality(context: Context, cityName: String, aqi: AirQualityData) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -58,34 +75,76 @@ object WidgetDataUpdater {
         updateAirQualityWidget(context)
     }
 
-    // 3. Save AEMET Warning
+    // 3. Guardar Avisos AEMET
     fun saveAemetWarnings(context: Context, warnings: List<AemetWarningDomainData>) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val highest = warnings.firstOrNull { it.nivel.equals("Rojo", ignoreCase = true) }
-            ?: warnings.firstOrNull { it.nivel.equals("Naranja", ignoreCase = true) }
-            ?: warnings.firstOrNull { it.nivel.equals("Amarillo", ignoreCase = true) }
-            ?: warnings.firstOrNull()
+        val relevantWarnings = warnings.filter { com.example.util.CanaryIslandDetector.isWarningRelevant(it) }
+
+        val highest = relevantWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Rojo", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Naranja", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Amarillo", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull { it.nivel.equals("Rojo", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull { it.nivel.equals("Naranja", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull { it.nivel.equals("Amarillo", ignoreCase = true) }
+            ?: relevantWarnings.firstOrNull()
 
         if (highest != null) {
+            val temporalInfo = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(highest)
+            val phenomenonText = if (temporalInfo.isFuture) {
+                "${highest.fenomeno ?: "Aviso"} (${temporalInfo.badgeText})"
+            } else {
+                highest.fenomeno ?: "Condiciones Adversas"
+            }
             prefs.edit()
-                .putString("alert_level", highest.nivel ?: "Verde")
-                .putString("alert_phenomenon", highest.fenomeno ?: "Condiciones Normales")
-                .putString("alert_zone", highest.ambitoGeografico ?: "Todas las Islas")
-                .putString("alert_desc", highest.descripcion ?: "Sin riesgo meteorológico significativo.")
+                .putString("alert_level", highest.nivel ?: "Amarillo")
+                .putString("alert_phenomenon", phenomenonText)
+                .putString("alert_zone", highest.ambitoGeografico ?: "Canarias")
+                .putString("alert_desc", highest.descripcion ?: "Validez: ${temporalInfo.timeRangeText}")
                 .apply()
         } else {
             prefs.edit()
                 .putString("alert_level", "Verde")
                 .putString("alert_phenomenon", "Sin Riesgo")
                 .putString("alert_zone", "Islas Canarias")
-                .putString("alert_desc", "No hay avisos meteorológicos activos de AEMET.")
+                .putString("alert_desc", "No hay avisos meteorológicos activos ni previstos de AEMET.")
+                .apply()
+        }
+
+        // Guardar aviso específico para la zona de la ubicación favorita del usuario (para el nuevo widget panorámico)
+        val currentCity = prefs.getString("weather_city", "Las Palmas de GC") ?: "Las Palmas de GC"
+        val userZone = com.example.util.AemetZoneDetector.getAemetZoneForCity(currentCity) ?: "Norte de Gran Canaria"
+        val zoneWarnings = warnings.filter { com.example.util.AemetZoneDetector.doesWarningMatchZone(it, userZone) }
+
+        val highestZoneWarning = zoneWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Rojo", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Naranja", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull { com.example.util.CanaryIslandDetector.isWarningActive(it) && it.nivel.equals("Amarillo", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull { it.nivel.equals("Rojo", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull { it.nivel.equals("Naranja", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull { it.nivel.equals("Amarillo", ignoreCase = true) }
+            ?: zoneWarnings.firstOrNull()
+
+        if (highestZoneWarning != null) {
+            val tempInfo = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(highestZoneWarning)
+            prefs.edit()
+                .putString("combo_zone_name", userZone)
+                .putString("combo_alert_level", highestZoneWarning.nivel ?: "Amarillo")
+                .putString("combo_alert_phenomenon", highestZoneWarning.fenomeno ?: "Aviso Meteorológico")
+                .putString("combo_alert_info", "${tempInfo.badgeText} • ${tempInfo.timeRangeText}")
+                .apply()
+        } else {
+            prefs.edit()
+                .putString("combo_zone_name", userZone)
+                .putString("combo_alert_level", "Verde")
+                .putString("combo_alert_phenomenon", "Sin avisos activos")
+                .putString("combo_alert_info", "Zona sin riesgo meteorológico")
                 .apply()
         }
 
         updateAemetAlertsWidget(context)
+        updateWeatherAndAlertsWidget(context)
     }
 
-    // 4. Save Marine / Beach Info
+    // 4. Guardar Información de Playas / Marítimo
     fun saveFavoriteBeachInfo(context: Context, beach: FavoriteBeach, waveHeight: Double, waterTemp: Double, flag: String, seaState: String, windSpeed: Double, windDir: String) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
@@ -101,8 +160,9 @@ object WidgetDataUpdater {
         updateMarineWidget(context)
     }
 
-    // UPDATE METHODS FOR EACH WIDGET
+    // --- MÉTODOS DE ACTUALIZACIÓN VISUAL ---
 
+    // 1. Widget Clima Completo 4x2 con previsión horaria
     fun updateWeatherWidget(context: Context) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
         val component = ComponentName(context, WeatherWidgetProvider::class.java)
@@ -123,17 +183,62 @@ object WidgetDataUpdater {
         views.setTextViewText(R.id.tv_city_name, city)
         views.setTextViewText(R.id.tv_temperature, "${temp.toInt()}°")
         views.setTextViewText(R.id.tv_condition, condition)
-        views.setTextViewText(R.id.tv_feels_like, "Sensación: ${(temp + 0.8f).toInt()}°C")
+        views.setTextViewText(R.id.tv_feels_like, "Sensación: ${(temp + 0.8f).toInt()}°C • Máx ${maxTemp.toInt()}° / Mín ${minTemp.toInt()}°")
         views.setTextViewText(R.id.tv_weather_icon, icon)
         views.setTextViewText(R.id.tv_temp_range, "Máx ${maxTemp.toInt()}° • Mín ${minTemp.toInt()}°")
         views.setTextViewText(R.id.tv_humidity_wind, "💧 ${humidity.toInt()}% • 💨 ${wind.toInt()} km/h")
 
-        // Set pending intent to open tab 0
+        // Asignar horas de previsión
+        views.setTextViewText(R.id.tv_hour_1_time, prefs.getString("weather_h_0_time", "14:00"))
+        views.setTextViewText(R.id.tv_hour_1_temp, "${prefs.getFloat("weather_h_0_temp", temp).toInt()}°")
+
+        views.setTextViewText(R.id.tv_hour_2_time, prefs.getString("weather_h_1_time", "17:00"))
+        views.setTextViewText(R.id.tv_hour_2_temp, "${prefs.getFloat("weather_h_1_temp", temp).toInt()}°")
+
+        views.setTextViewText(R.id.tv_hour_3_time, prefs.getString("weather_h_2_time", "20:00"))
+        views.setTextViewText(R.id.tv_hour_3_temp, "${prefs.getFloat("weather_h_2_temp", temp - 1).toInt()}°")
+
+        views.setTextViewText(R.id.tv_hour_4_time, prefs.getString("weather_h_3_time", "23:00"))
+        views.setTextViewText(R.id.tv_hour_4_temp, "${prefs.getFloat("weather_h_3_temp", temp - 2).toInt()}°")
+
+        // Botón de refresco manual
+        views.setOnClickPendingIntent(R.id.btn_refresh_weather, createRefreshPendingIntent(context, 100))
+
+        // Al pulsar en el cuerpo del widget, abrir la app en la pestaña del clima
         views.setOnClickPendingIntent(R.id.widget_container, createTabPendingIntent(context, 0, 101))
 
         appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 
+    // 2. Widget Clima Compacto 2x2
+    fun updateWeatherCompactWidget(context: Context) {
+        val appWidgetManager = AppWidgetManager.getInstance(context)
+        val component = ComponentName(context, WeatherCompactWidgetProvider::class.java)
+        val appWidgetIds = appWidgetManager.getAppWidgetIds(component)
+        if (appWidgetIds.isEmpty()) return
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val city = prefs.getString("weather_city", "Las Palmas") ?: "Las Palmas"
+        val temp = prefs.getFloat("weather_temp", 23.5f)
+        val condition = prefs.getString("weather_condition", "Soleado") ?: "Soleado"
+        val icon = prefs.getString("weather_icon", "☀️") ?: "☀️"
+        val maxTemp = prefs.getFloat("weather_max", 26f)
+        val minTemp = prefs.getFloat("weather_min", 19f)
+
+        val views = RemoteViews(context.packageName, R.layout.widget_weather_compact)
+        views.setTextViewText(R.id.tv_compact_city, city)
+        views.setTextViewText(R.id.tv_compact_temp, "${temp.toInt()}°")
+        views.setTextViewText(R.id.tv_compact_condition, condition)
+        views.setTextViewText(R.id.tv_compact_icon, icon)
+        views.setTextViewText(R.id.tv_compact_range, "Máx ${maxTemp.toInt()}° • Mín ${minTemp.toInt()}°")
+
+        views.setOnClickPendingIntent(R.id.btn_compact_refresh, createRefreshPendingIntent(context, 110))
+        views.setOnClickPendingIntent(R.id.widget_container, createTabPendingIntent(context, 0, 111))
+
+        appWidgetManager.updateAppWidget(appWidgetIds, views)
+    }
+
+    // 3. Widget Alertas AEMET
     fun updateAemetAlertsWidget(context: Context) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
         val component = ComponentName(context, AemetAlertsWidgetProvider::class.java)
@@ -148,11 +253,11 @@ object WidgetDataUpdater {
 
         val views = RemoteViews(context.packageName, R.layout.widget_aemet_alerts)
 
-        val (bgDrawable, textColorStr, badgeText) = when (level.lowercase()) {
-            "rojo" -> Triple(R.drawable.widget_background_alert_red, "#F87171", "AVISO ROJO")
-            "naranja" -> Triple(R.drawable.widget_background_alert_orange, "#FB923C", "AVISO NARANJA")
-            "amarillo" -> Triple(R.drawable.widget_background_alert_yellow, "#FACC15", "AVISO AMARILLO")
-            else -> Triple(R.drawable.widget_background_alert_green, "#34D399", "SIN AVISOS")
+        val (bgDrawable, badgeText) = when (level.lowercase()) {
+            "rojo" -> Pair(R.drawable.widget_background_alert_red, "AVISO ROJO")
+            "naranja" -> Pair(R.drawable.widget_background_alert_orange, "AVISO NARANJA")
+            "amarillo" -> Pair(R.drawable.widget_background_alert_yellow, "AVISO AMARILLO")
+            else -> Pair(R.drawable.widget_background_alert_green, "SIN AVISOS")
         }
 
         views.setInt(R.id.widget_container, "setBackgroundResource", bgDrawable)
@@ -163,12 +268,12 @@ object WidgetDataUpdater {
         val timeStr = SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         views.setTextViewText(R.id.tv_updated_time, "Actualizado: $timeStr")
 
-        // Pending intent to open tab 2 (Alertas)
         views.setOnClickPendingIntent(R.id.widget_container, createTabPendingIntent(context, 2, 102))
 
         appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 
+    // 4. Widget Playas y Condición Marina
     fun updateMarineWidget(context: Context) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
         val component = ComponentName(context, MarineWidgetProvider::class.java)
@@ -176,28 +281,28 @@ object WidgetDataUpdater {
         if (appWidgetIds.isEmpty()) return
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val beachName = prefs.getString("beach_name", "Playa de Las Canteras") ?: "Playa de Las Canteras"
+        val beach = prefs.getString("beach_name", "Playa de Las Canteras") ?: "Playa de Las Canteras"
         val wave = prefs.getFloat("beach_wave", 1.2f)
         val waterTemp = prefs.getFloat("beach_water_temp", 21.5f)
         val flag = prefs.getString("beach_flag", "🟢 Bandera Verde") ?: "🟢 Bandera Verde"
-        val seaState = prefs.getString("beach_sea_state", "Maredilla • Oleaje moderado") ?: "Maredilla"
+        val seaState = prefs.getString("beach_sea_state", "Marejadilla") ?: "Marejadilla"
         val windSpeed = prefs.getFloat("beach_wind_speed", 18f)
-        val windDir = prefs.getString("beach_wind_dir", "NNE (Alisio)") ?: "NNE"
+        val windDir = prefs.getString("beach_wind_dir", "NNE (Alisio)") ?: "NNE (Alisio)"
 
         val views = RemoteViews(context.packageName, R.layout.widget_marine)
-        views.setTextViewText(R.id.tv_beach_name, "🏖️ $beachName")
+        views.setTextViewText(R.id.tv_beach_name, "🏖️ $beach")
         views.setTextViewText(R.id.tv_bathing_flag, flag)
         views.setTextViewText(R.id.tv_wave_height, "🌊 Olas: ${String.format(Locale.US, "%.1f", wave)} m")
         views.setTextViewText(R.id.tv_water_temp, "🌡️ Agua: ${String.format(Locale.US, "%.1f", waterTemp)}°C")
-        views.setTextViewText(R.id.tv_sea_state, seaState)
-        views.setTextViewText(R.id.tv_wind_info, "💨 Viento\n${windSpeed.toInt()} km/h\n$windDir")
+        views.setTextViewText(R.id.tv_sea_state, "$seaState • Oleaje moderado")
+        views.setTextViewText(R.id.tv_wind_info, "💨 Alisio\n${windSpeed.toInt()} km/h\n$windDir")
 
-        // Pending intent to open tab 1 (Playas)
         views.setOnClickPendingIntent(R.id.widget_container, createTabPendingIntent(context, 1, 103))
 
         appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 
+    // 5. Widget Calidad del Aire y Calima
     fun updateAirQualityWidget(context: Context) {
         val appWidgetManager = AppWidgetManager.getInstance(context)
         val component = ComponentName(context, AirQualityWidgetProvider::class.java)
@@ -205,10 +310,10 @@ object WidgetDataUpdater {
         if (appWidgetIds.isEmpty()) return
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val city = prefs.getString("aqi_city", "Las Palmas de GC") ?: "Canarias"
+        val city = prefs.getString("aqi_city", "Canarias") ?: "Canarias"
         val pm25 = prefs.getFloat("aqi_pm25", 8.5f)
-        val pm10 = prefs.getFloat("aqi_pm10", 15.0f)
-        val aqiIndex = prefs.getInt("aqi_index", 1)
+        val pm10 = prefs.getFloat("aqi_pm10", 16.0f)
+        val aqiIndex = prefs.getInt("aqi_index", 0)
         val calima = prefs.getString("aqi_calima", "NONE") ?: "NONE"
         val alertMsg = prefs.getString("aqi_alert", "") ?: ""
 
@@ -228,16 +333,79 @@ object WidgetDataUpdater {
         views.setTextViewText(R.id.tv_particles_info, "PM2.5: ${String.format(Locale.US, "%.1f", pm25)} µg/m³ • PM10: ${String.format(Locale.US, "%.1f", pm10)} µg/m³")
         views.setTextViewText(R.id.tv_aqi_recommendation, recText)
         views.setTextViewText(R.id.tv_calima_icon, emoji)
-        views.setTextViewText(R.id.tv_station_name, "Estación: Red Canaria Calidad del Aire")
+        views.setTextViewText(R.id.tv_station_name, "Red Canaria Calidad del Aire")
 
-        // Pending intent to open tab 3 (Estaciones/Aire)
         views.setOnClickPendingIntent(R.id.widget_container, createTabPendingIntent(context, 3, 104))
+
+        appWidgetManager.updateAppWidget(appWidgetIds, views)
+    }
+
+    // 6. Widget Panorámico Clima + Alerta Zonal AEMET (4x1 / 4x2)
+    fun updateWeatherAndAlertsWidget(context: Context) {
+        val appWidgetManager = AppWidgetManager.getInstance(context)
+        val component = ComponentName(context, WeatherAndAemetAlertsWidgetProvider::class.java)
+        val appWidgetIds = appWidgetManager.getAppWidgetIds(component)
+        if (appWidgetIds.isEmpty()) return
+
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val city = prefs.getString("weather_city", "Las Palmas de GC") ?: "Las Palmas de GC"
+        val temp = prefs.getFloat("weather_temp", 23.5f)
+        val condition = prefs.getString("weather_condition", "Soleado") ?: "Soleado"
+        val icon = prefs.getString("weather_icon", "☀️") ?: "☀️"
+        val maxTemp = prefs.getFloat("weather_max", 26f)
+        val minTemp = prefs.getFloat("weather_min", 19f)
+
+        val currentZone = prefs.getString("combo_zone_name", com.example.util.AemetZoneDetector.getAemetZoneForCity(city) ?: "Norte de Gran Canaria") ?: "Canarias"
+        val alertLevel = prefs.getString("combo_alert_level", "Verde") ?: "Verde"
+        val phenomenon = prefs.getString("combo_alert_phenomenon", "Sin avisos activos") ?: "Sin avisos activos"
+        val alertInfo = prefs.getString("combo_alert_info", "Zona sin riesgo meteorológico") ?: "Zona sin riesgo"
+
+        val views = RemoteViews(context.packageName, R.layout.widget_weather_and_alerts)
+
+        // Sección Clima (Izquierda)
+        views.setTextViewText(R.id.tv_combo_city, city)
+        views.setTextViewText(R.id.tv_combo_temp, "${temp.toInt()}°")
+        views.setTextViewText(R.id.tv_combo_weather_icon, icon)
+        views.setTextViewText(R.id.tv_combo_condition, condition)
+        views.setTextViewText(R.id.tv_combo_temp_range, "${maxTemp.toInt()}° / ${minTemp.toInt()}°")
+
+        // Sección Aviso Zonal (Derecha)
+        views.setTextViewText(R.id.tv_combo_zone_name, currentZone)
+
+        val (badgeText, badgeColor, phenomenonIcon) = when (alertLevel.lowercase()) {
+            "rojo" -> Triple("AVISO ROJO", 0xFFEF4444.toInt(), "🔴")
+            "naranja" -> Triple("AVISO NARANJA", 0xFFF97316.toInt(), "🟠")
+            "amarillo" -> Triple("AVISO AMARILLO", 0xFFFACC15.toInt(), "🟡")
+            else -> Triple("SIN AVISOS", 0xFF34D399.toInt(), "🟢")
+        }
+
+        views.setTextViewText(R.id.tv_combo_alert_badge, badgeText)
+        views.setTextColor(R.id.tv_combo_alert_badge, badgeColor)
+        views.setTextViewText(R.id.tv_combo_alert_phenomenon, "$phenomenonIcon $phenomenon")
+        views.setTextViewText(R.id.tv_combo_alert_info, alertInfo)
+
+        // Navegación interactiva por secciones
+        views.setOnClickPendingIntent(R.id.ll_weather_section, createTabPendingIntent(context, 0, 120))
+        views.setOnClickPendingIntent(R.id.ll_alert_section, createTabPendingIntent(context, 2, 121))
+
+        // Botón de refresco
+        val refreshIntent = Intent(WeatherAndAemetAlertsWidgetProvider.ACTION_REFRESH_COMBO_WIDGET).apply {
+            `package` = context.packageName
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        views.setOnClickPendingIntent(R.id.btn_combo_refresh, PendingIntent.getBroadcast(context, 122, refreshIntent, flags))
 
         appWidgetManager.updateAppWidget(appWidgetIds, views)
     }
 
     fun updateAllWidgets(context: Context) {
         updateWeatherWidget(context)
+        updateWeatherCompactWidget(context)
+        updateWeatherAndAlertsWidget(context)
         updateAemetAlertsWidget(context)
         updateMarineWidget(context)
         updateAirQualityWidget(context)
@@ -248,12 +416,24 @@ object WidgetDataUpdater {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra("TARGET_TAB", targetTab)
         }
-        return PendingIntent.getActivity(
-            context,
-            requestCode,
-            intent,
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getActivity(context, requestCode, intent, flags)
+    }
+
+    private fun createRefreshPendingIntent(context: Context, requestCode: Int): PendingIntent {
+        val intent = Intent(WeatherCompactWidgetProvider.ACTION_REFRESH_WIDGET).apply {
+            `package` = context.packageName
+        }
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        } else {
+            PendingIntent.FLAG_UPDATE_CURRENT
+        }
+        return PendingIntent.getBroadcast(context, requestCode, intent, flags)
     }
 
     private fun getConditionLabel(condition: WeatherCondition): String {
@@ -263,7 +443,7 @@ object WidgetDataUpdater {
             WeatherCondition.RAINY -> "Lluvia / Chubascos"
             WeatherCondition.SNOWY -> "Nieve en cumbres"
             WeatherCondition.STORM -> "Tormenta"
-            WeatherCondition.CALIMA -> "Calima / Polvo en suspensión"
+            WeatherCondition.CALIMA -> "Calima / Polvo sahariano"
         }
     }
 

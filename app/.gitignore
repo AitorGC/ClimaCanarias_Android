@@ -1,1 +1,9 @@
-/build
+/build/generated/
+/build/intermediates/
+/build/tmp/
+/build/kotlin/
+/build/reports/
+!/build/outputs/
+!/build/outputs/bundle/
+!/build/outputs/bundle/release/
+!/build/outputs/bundle/release/*

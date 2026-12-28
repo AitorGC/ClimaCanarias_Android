@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import android.content.Context
+
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.BackHandler
@@ -15,6 +17,7 @@ import android.app.Activity
 
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -36,13 +39,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.style.TextAlign
@@ -50,6 +58,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.*
+import com.example.db.FavoriteStation
 import com.example.ui.animations.WeatherAnimations
 import com.example.ui.components.ClimaIcon
 import com.example.ui.components.AirQualityIndicator
@@ -57,12 +66,15 @@ import com.example.ui.components.BeachSelectionDropdown
 import com.example.ui.components.FavoriteCitiesManager
 import com.example.ui.components.MarineWeatherScreenMode
 import com.example.ui.components.TrendChart
+import com.example.ui.components.DailyForecastDetailBottomSheet
 import com.example.ui.components.SunAndUvBlock
 import com.example.ui.components.SunCycleCard
 import com.example.ui.components.UvIndexCard
 import com.example.ui.components.CompactAirQualitySummary
 import com.example.ui.components.AllergyWarningBanner
 import com.example.ui.components.AllergyAlertsSection
+import com.example.ui.components.GobCanActiveEmergencyBanner
+import com.example.ui.components.GobCanAlertsView
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Badge
 import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
@@ -86,6 +98,7 @@ fun MainWeatherScreen(
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val favoriteBeaches by viewModel.favoriteBeaches.collectAsStateWithLifecycle()
+    val favoriteStations by viewModel.favoriteStations.collectAsStateWithLifecycle()
     val selectedCity by viewModel.selectedCity.collectAsStateWithLifecycle()
     val actualLocation by viewModel.actualLocation.collectAsStateWithLifecycle()
     val isCelsius by viewModel.isCelsius.collectAsStateWithLifecycle()
@@ -102,6 +115,14 @@ fun MainWeatherScreen(
     val selectedBeach by viewModel.selectedBeach.collectAsStateWithLifecycle()
     val marineUiState by viewModel.marineUiState.collectAsStateWithLifecycle()
     val selectedIslands by viewModel.selectedIslands.collectAsStateWithLifecycle()
+    val selectedZones by viewModel.selectedZones.collectAsStateWithLifecycle()
+
+    // Base layout with custom theme colours
+    val primaryCanaryYellow = Color(0xFFFFD600)
+    val primaryCanaryBlue = Color(0xFF004993)
+    val appBackgroundColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF141318)) else Color.White
+    val cardBackgroundColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color(0xFFF4F7FA)
+    val onSurfaceColor = if (isDarkTheme) Color(0xFFE6E1E5) else Color(0xFF141318)
 
     val tabs = listOf(
         "CLIMA" to Icons.Default.WbSunny,
@@ -120,10 +141,88 @@ fun MainWeatherScreen(
     var initialAlertPopupChecked by rememberSaveable { mutableStateOf(false) }
     var showInitialAlertPopup by rememberSaveable { mutableStateOf(false) }
     var showApiStatsModal by rememberSaveable { mutableStateOf(false) }
+    var stationSearchQuery by rememberSaveable { mutableStateOf("") }
+    var expandedStationId by rememberSaveable { mutableStateOf<String?>(null) }
+    val stationsListState = rememberLazyListState()
     val apiStatsSummary by viewModel.apiStatsSummary.collectAsStateWithLifecycle()
     val warningsState by viewModel.warningsUiState.collectAsStateWithLifecycle()
+    val gobCanAlertsState by viewModel.gobCanAlertsState.collectAsStateWithLifecycle()
+    val activeGobCanAlert by viewModel.activeGobCanAlert.collectAsStateWithLifecycle()
+    var activeSatelliteSubTab by rememberSaveable { mutableStateOf(com.example.data.SatelliteSubTab.SATELLITE) }
+    val windMapState by viewModel.windMapState.collectAsStateWithLifecycle()
+    val tideMapState by viewModel.tideMapState.collectAsStateWithLifecycle()
+
+    LaunchedEffect(pagerState.currentPage, activeSatelliteSubTab) {
+        if (pagerState.currentPage == 4) {
+            when (activeSatelliteSubTab) {
+                com.example.data.SatelliteSubTab.WIND -> {
+                    if (windMapState is com.example.data.WindMapUiState.Idle) {
+                        viewModel.loadWindMap()
+                    }
+                }
+                com.example.data.SatelliteSubTab.TIDES -> {
+                    if (tideMapState is com.example.data.TideMapUiState.Idle) {
+                        viewModel.loadTideMap()
+                    }
+                }
+                com.example.data.SatelliteSubTab.SATELLITE -> Unit
+            }
+        }
+    }
+
+    val context = LocalContext.current
+    val sharedPrefs = remember { context.getSharedPreferences("clima_canarias_prefs", Context.MODE_PRIVATE) }
+    // Una vez que el usuario ha visto el onboarding, o si ya tiene islas seleccionadas/favoritos de una versión previa, no debe volver a mostrarse
+    val isAlreadyConfigured = remember {
+        sharedPrefs.getBoolean("has_seen_onboarding", false) || selectedIslands.isNotEmpty()
+    }
+    var hasSeenOnboarding by remember { mutableStateOf(isAlreadyConfigured) }
+    
+    // Si ya estaba configurado pero faltaba la clave en sharedPrefs (ej. tras actualizar versión), la persistimos inmediatamente
+    LaunchedEffect(Unit) {
+        if (isAlreadyConfigured && !sharedPrefs.getBoolean("has_seen_onboarding", false)) {
+            sharedPrefs.edit().putBoolean("has_seen_onboarding", true).apply()
+        }
+    }
+    var onboardingStep by rememberSaveable { mutableIntStateOf(1) }
+    var onboardingSelectedIslands by rememberSaveable { mutableStateOf(selectedIslands.toSet()) }
+    var onboardingSelectedZones by rememberSaveable { mutableStateOf(selectedZones.toSet()) }
+    var onboardingExpandedIslands by rememberSaveable { mutableStateOf(setOf<String>()) }
+    var onboardingAllergyGrass by rememberSaveable { mutableStateOf(false) }
+    var onboardingAllergyOlive by rememberSaveable { mutableStateOf(false) }
+    var onboardingAllergyMugwort by rememberSaveable { mutableStateOf(false) }
+    var onboardingAllergyAlder by rememberSaveable { mutableStateOf(false) }
+    var onboardingAllergyBirch by rememberSaveable { mutableStateOf(false) }
+    var onboardingAllergyRagweed by rememberSaveable { mutableStateOf(false) }
+    var onboardingSensitiveDust by rememberSaveable { mutableStateOf(false) }
+
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { _ -> }
+
+    val islasCanarias = remember {
+        listOf(
+            "Lanzarote y La Graciosa",
+            "Fuerteventura",
+            "Gran Canaria",
+            "Tenerife",
+            "La Gomera",
+            "La Palma",
+            "El Hierro"
+        )
+    }
+
+    LaunchedEffect(initialPage) {
+        if (initialPage in 0 until tabs.size && pagerState.currentPage != initialPage) {
+            pagerState.scrollToPage(initialPage)
+        }
+    }
 
     LaunchedEffect(pagerState.currentPage) {
+        val tabName = tabs.getOrNull(pagerState.currentPage)?.first ?: "Desconocida"
+        com.example.service.ErrorControlService.recordBreadcrumb("NAV", "Navegación a pestaña: $tabName")
+        val cityLabel = selectedCity?.name ?: "Sin ciudad"
+        com.example.service.ErrorControlService.updateActiveContext("Pestaña: $tabName · Localidad: $cityLabel")
         when (pagerState.currentPage) {
             2 -> viewModel.loadWarnings()
             3 -> viewModel.loadAemetStations()
@@ -131,9 +230,7 @@ fun MainWeatherScreen(
     }
 
     LaunchedEffect(Unit) {
-        if (selectedIslands.isNotEmpty()) {
-            viewModel.loadWarnings()
-        }
+        viewModel.loadWarnings()
     }
 
     LaunchedEffect(warningsState, selectedIslands) {
@@ -141,7 +238,8 @@ fun MainWeatherScreen(
             val warnings = (warningsState as com.example.viewmodel.WarningsUiState.Success).warnings
             val hasAlerts = warnings.any { warning ->
                 selectedIslands.any { island ->
-                    warning.ambitoGeografico?.contains(island, ignoreCase = true) == true && isWarningActive(warning)
+                    warning.ambitoGeografico?.contains(island, ignoreCase = true) == true &&
+                            com.example.util.CanaryIslandDetector.isWarningActive(warning)
                 }
             }
             if (hasAlerts) {
@@ -157,8 +255,8 @@ fun MainWeatherScreen(
             containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color.White,
             titleContentColor = if (isDarkTheme) Color.White else Color.Black,
             textContentColor = if (isDarkTheme) Color.LightGray else Color.DarkGray,
-            title = { Text("Alerta Meteorológica") },
-            text = { Text("Existe una alerta meteorológica vigente en las islas que has seleccionado.") },
+            title = { Text("Avisos Meteorológicos (AEMET)") },
+            text = { Text("Existen avisos meteorológicos oficiales activos para las islas que has seleccionado.") },
             confirmButton = {
                 Button(
                     onClick = {
@@ -180,10 +278,608 @@ fun MainWeatherScreen(
             }
         )
     }
+
+    // Modal Onboarding Primer Inicio: Paso 1 (Bienvenida) y Paso 2 (Selección de Isla para Avisos AEMET)
+    if (!hasSeenOnboarding) {
+        if (onboardingStep == 1) {
+            AlertDialog(
+                onDismissRequest = { /* No descartable tocando fuera en el primer inicio */ },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.WbSunny,
+                        contentDescription = null,
+                        tint = primaryCanaryYellow,
+                        modifier = Modifier.size(42.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "¡Te damos la bienvenida a ClimaCanarias!",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 19.sp,
+                        textAlign = TextAlign.Center
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Tu aplicación meteorológica diseñada exclusivamente para las Islas Canarias.",
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp,
+                            color = onSurfaceColor
+                        )
+                        Text(
+                            text = "• Pronóstico detallado por municipios y costas.\n• Estado de playas, oleaje, viento y mareas oficiales.\n• Alertas y avisos meteorológicos oficiales de AEMET en tiempo real.\n• Calidad del aire y seguimiento de calima.",
+                            fontSize = 13.sp,
+                            lineHeight = 19.sp,
+                            color = onSurfaceColor.copy(alpha = 0.8f)
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = { onboardingStep = 2 },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                            contentColor = if (isDarkTheme) Color.Black else Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text("Siguiente →", fontWeight = FontWeight.Bold)
+                    }
+                },
+                containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color.White,
+                titleContentColor = onSurfaceColor,
+                textContentColor = onSurfaceColor
+            )
+                } else if (onboardingStep == 2) {
+            AlertDialog(
+                onDismissRequest = { /* Debe completar o pulsar omitir */ },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.NotificationsActive,
+                        contentDescription = null,
+                        tint = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                        modifier = Modifier.size(36.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "Avisos meteorológicos (AEMET)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 400.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Selecciona de qué zonas o islas deseas recibir avisos oficiales en tiempo real. Puedes activar toda la isla o escoger zonas específicas:",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = onSurfaceColor.copy(alpha = 0.85f)
+                        )
+                        Text(
+                            text = "(Podrás modificar tu selección en cualquier momento desde Ajustes)",
+                            fontSize = 11.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = Color.Gray
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items(islasCanarias) { island ->
+                                val islandZones = com.example.util.AemetZoneDetector.ISLAND_TO_ZONES[island] ?: listOf(island)
+                                val isMultiZone = islandZones.size > 1
+                                val selectedInIsland = islandZones.filter { onboardingSelectedZones.contains(it) }
+                                val allChecked = isMultiZone && selectedInIsland.size == islandZones.size
+                                val someChecked = isMultiZone && selectedInIsland.isNotEmpty() && !allChecked
+                                val singleChecked = !isMultiZone && onboardingSelectedZones.contains(islandZones.first())
+                                val isExpanded = onboardingExpandedIslands.contains(island)
+
+                                Card(
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = if (isDarkTheme) Color(0xFF262330) else Color(0xFFF0F4F9)
+                                    ),
+                                    shape = RoundedCornerShape(10.dp),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (allChecked || singleChecked || someChecked) (if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)).copy(alpha = 0.5f)
+                                        else onSurfaceColor.copy(alpha = 0.12f)
+                                    ),
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Column(modifier = Modifier.padding(6.dp)) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Checkbox(
+                                                checked = allChecked || singleChecked,
+                                                onCheckedChange = {
+                                                    if (allChecked || singleChecked) {
+                                                        onboardingSelectedZones = onboardingSelectedZones - islandZones.toSet()
+                                                        onboardingSelectedIslands = onboardingSelectedIslands - island
+                                                    } else {
+                                                        onboardingSelectedZones = onboardingSelectedZones + islandZones.toSet()
+                                                        onboardingSelectedIslands = onboardingSelectedIslands + island
+                                                    }
+                                                },
+                                                colors = CheckboxDefaults.colors(
+                                                    checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                                )
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Column(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clickable {
+                                                        if (isMultiZone) {
+                                                            onboardingExpandedIslands = if (isExpanded) onboardingExpandedIslands - island else onboardingExpandedIslands + island
+                                                        } else {
+                                                            if (singleChecked) {
+                                                                onboardingSelectedZones = onboardingSelectedZones - islandZones.toSet()
+                                                                onboardingSelectedIslands = onboardingSelectedIslands - island
+                                                            } else {
+                                                                onboardingSelectedZones = onboardingSelectedZones + islandZones.toSet()
+                                                                onboardingSelectedIslands = onboardingSelectedIslands + island
+                                                            }
+                                                        }
+                                                    }
+                                            ) {
+                                                Text(
+                                                    text = island,
+                                                    fontSize = 14.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = onSurfaceColor
+                                                )
+                                                val statusText = when {
+                                                    !isMultiZone && singleChecked -> "Alertas activas para esta isla"
+                                                    !isMultiZone -> "Sin alertas"
+                                                    allChecked -> "Toda la isla (${islandZones.size} zonas)"
+                                                    someChecked -> "${selectedInIsland.size} de ${islandZones.size} zonas"
+                                                    else -> "Toca para ver zonas"
+                                                }
+                                                Text(
+                                                    text = statusText,
+                                                    fontSize = 11.sp,
+                                                    color = if (someChecked || allChecked || singleChecked) (if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)) else Color.Gray
+                                                )
+                                            }
+
+                                            if (isMultiZone) {
+                                                IconButton(
+                                                    onClick = {
+                                                        onboardingExpandedIslands = if (isExpanded) onboardingExpandedIslands - island else onboardingExpandedIslands + island
+                                                    },
+                                                    modifier = Modifier.size(32.dp)
+                                                ) {
+                                                    Icon(
+                                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                        contentDescription = if (isExpanded) "Ocultar zonas de $island" else "Ver zonas de $island",
+                                                        tint = onSurfaceColor.copy(alpha = 0.7f)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        if (isMultiZone) {
+                                            AnimatedVisibility(
+                                                visible = isExpanded,
+                                                enter = expandVertically() + fadeIn(),
+                                                exit = shrinkVertically() + fadeOut()
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(start = 24.dp, top = 4.dp, bottom = 4.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    islandZones.forEach { zoneName ->
+                                                        val isZoneChecked = onboardingSelectedZones.contains(zoneName)
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            modifier = Modifier
+                                                                .fillMaxWidth()
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .clickable {
+                                                                    val newZones = if (isZoneChecked) {
+                                                                        onboardingSelectedZones - zoneName
+                                                                    } else {
+                                                                        onboardingSelectedZones + zoneName
+                                                                    }
+                                                                    onboardingSelectedZones = newZones
+                                                                    val hasAnyInIsland = islandZones.any { newZones.contains(it) }
+                                                                    onboardingSelectedIslands = if (hasAnyInIsland) {
+                                                                        onboardingSelectedIslands + island
+                                                                    } else {
+                                                                        onboardingSelectedIslands - island
+                                                                    }
+                                                                }
+                                                                .padding(vertical = 2.dp)
+                                                        ) {
+                                                            Checkbox(
+                                                                checked = isZoneChecked,
+                                                                onCheckedChange = { checked ->
+                                                                    val newZones = if (checked) {
+                                                                        onboardingSelectedZones + zoneName
+                                                                    } else {
+                                                                        onboardingSelectedZones - zoneName
+                                                                    }
+                                                                    onboardingSelectedZones = newZones
+                                                                    val hasAnyInIsland = islandZones.any { newZones.contains(it) }
+                                                                    onboardingSelectedIslands = if (hasAnyInIsland) {
+                                                                        onboardingSelectedIslands + island
+                                                                    } else {
+                                                                        onboardingSelectedIslands - island
+                                                                    }
+                                                                },
+                                                                colors = CheckboxDefaults.colors(
+                                                                    checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                                                ),
+                                                                modifier = Modifier.size(28.dp)
+                                                            )
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text(
+                                                                text = zoneName,
+                                                                fontSize = 12.sp,
+                                                                fontWeight = if (isZoneChecked) FontWeight.Medium else FontWeight.Normal,
+                                                                color = onSurfaceColor
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.setSelectedZonesAndIslands(onboardingSelectedZones, onboardingSelectedIslands)
+                            if (onboardingSelectedZones.isNotEmpty() || onboardingSelectedIslands.isNotEmpty()) {
+                                viewModel.loadWarnings()
+                                if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+                                    notificationPermissionLauncher.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                            onboardingStep = 3
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                            contentColor = if (isDarkTheme) Color.Black else Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Siguiente (Alergias) →",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            onboardingSelectedIslands = emptySet()
+                            onboardingSelectedZones = emptySet()
+                            viewModel.setSelectedZonesAndIslands(emptySet(), emptySet())
+                            onboardingStep = 3
+                        }
+                    ) {
+                        Text("Omitir")
+                    }
+                },
+                containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color.White,
+                titleContentColor = onSurfaceColor,
+                textContentColor = onSurfaceColor
+            )
+        } else if (onboardingStep == 3) {
+            AlertDialog(
+                onDismissRequest = { /* Completar o finalizar */ },
+                icon = {
+                    Icon(
+                        imageVector = Icons.Default.Air,
+                        contentDescription = null,
+                        tint = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                        modifier = Modifier.size(36.dp)
+                    )
+                },
+                title = {
+                    Text(
+                        text = "Alergias y Calidad del Aire",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        textAlign = TextAlign.Center
+                    )
+                },
+                text = {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 360.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "Selecciona si tienes sensibilidad a algún tipo de polen o al polvo/calima para recibir alertas prioritarias personalizadas:",
+                            fontSize = 13.sp,
+                            lineHeight = 18.sp,
+                            color = onSurfaceColor.copy(alpha = 0.85f)
+                        )
+                        Text(
+                            text = "(Puedes activar, desactivar o cambiar esto cuando quieras en Ajustes)",
+                            fontSize = 11.sp,
+                            fontStyle = FontStyle.Italic,
+                            color = Color.Gray
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        LazyColumn(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f, fill = false),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingSensitiveDust = !onboardingSensitiveDust }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingSensitiveDust,
+                                        onCheckedChange = { onboardingSensitiveDust = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Column {
+                                        Text(
+                                            text = "Polvo en suspensión / Calima",
+                                            fontSize = 14.sp,
+                                            fontWeight = if (onboardingSensitiveDust) FontWeight.SemiBold else FontWeight.Normal,
+                                            color = onSurfaceColor
+                                        )
+                                        Text(
+                                            text = "Sensibilidad respiratoria a partículas saharianas",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyGrass = !onboardingAllergyGrass }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyGrass,
+                                        onCheckedChange = { onboardingAllergyGrass = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Gramíneas (Césped y pastos)",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyGrass) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyOlive = !onboardingAllergyOlive }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyOlive,
+                                        onCheckedChange = { onboardingAllergyOlive = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Olivo (Oleáceas)",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyOlive) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyMugwort = !onboardingAllergyMugwort }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyMugwort,
+                                        onCheckedChange = { onboardingAllergyMugwort = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Artemisa / Artemisia",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyMugwort) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyAlder = !onboardingAllergyAlder }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyAlder,
+                                        onCheckedChange = { onboardingAllergyAlder = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Aliso",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyAlder) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyBirch = !onboardingAllergyBirch }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyBirch,
+                                        onCheckedChange = { onboardingAllergyBirch = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Abedul",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyBirch) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                            item {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { onboardingAllergyRagweed = !onboardingAllergyRagweed }
+                                        .padding(vertical = 4.dp, horizontal = 4.dp)
+                                ) {
+                                    Checkbox(
+                                        checked = onboardingAllergyRagweed,
+                                        onCheckedChange = { onboardingAllergyRagweed = it },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                        )
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = "Ambrosía",
+                                        fontSize = 14.sp,
+                                        fontWeight = if (onboardingAllergyRagweed) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = onSurfaceColor
+                                    )
+                                }
+                            }
+                        }
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        onClick = {
+                            viewModel.settingsManager.saveSettings(
+                                com.example.repository.AllergySettings(
+                                    allergyGrass = onboardingAllergyGrass,
+                                    allergyOlive = onboardingAllergyOlive,
+                                    allergyMugwort = onboardingAllergyMugwort,
+                                    allergyAlder = onboardingAllergyAlder,
+                                    allergyBirch = onboardingAllergyBirch,
+                                    allergyRagweed = onboardingAllergyRagweed,
+                                    sensitiveToDust = onboardingSensitiveDust
+                                )
+                            )
+                            sharedPrefs.edit().putBoolean("has_seen_onboarding", true).apply()
+                            hasSeenOnboarding = true
+                            // Iniciar y programar todas las comprobaciones en segundo plano tras el primer inicio
+                            viewModel.scheduleBackgroundAlertsCheck()
+                            val hasAnyAllergen = onboardingAllergyGrass || onboardingAllergyOlive ||
+                                onboardingAllergyMugwort || onboardingAllergyAlder ||
+                                onboardingAllergyBirch || onboardingAllergyRagweed ||
+                                onboardingSensitiveDust
+                            if (hasAnyAllergen) {
+                                com.example.service.AllergyNotificationWorker.schedule(context)
+                            }
+                        },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                            contentColor = if (isDarkTheme) Color.Black else Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp)
+                    ) {
+                        Text(
+                            text = "Guardar y Comenzar",
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                },
+                dismissButton = {
+                    TextButton(
+                        onClick = {
+                            sharedPrefs.edit().putBoolean("has_seen_onboarding", true).apply()
+                            hasSeenOnboarding = true
+                        }
+                    ) {
+                        Text("Omitir / Ninguna")
+                    }
+                },
+                containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color.White,
+                titleContentColor = onSurfaceColor,
+                textContentColor = onSurfaceColor
+            )
+        }
+    }
     
     var showSettingsScreen by rememberSaveable { mutableStateOf(false) }
-    var showMainMenu by remember { mutableStateOf(false) }
+
     var showFavoritesModal by remember { mutableStateOf(false) }
+    var selectedDailyForecastItem by remember { mutableStateOf<com.example.data.DailyForecastItem?>(null) }
     val allergySettings by viewModel.settingsManager.settings.collectAsStateWithLifecycle()
     
     val allergenAlerts by remember(uiState, allergySettings) {
@@ -195,17 +891,10 @@ fun MainWeatherScreen(
     
     val scrollState = rememberScrollState()
 
-    // Base layout with custom theme colours
-    val primaryCanaryYellow = Color(0xFFFFD600)
     
-    // Light Background is off-white (cream), dark is clean charcoal (or pure black for AMOLED)
-    val appBackgroundColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF141318)) else Color.White
-    val cardBackgroundColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color(0xFFF4F7FA)
-    val onSurfaceColor = if (isDarkTheme) Color(0xFFE6E1E5) else Color(0xFF141318)
 
     // Pulse animation for alerting alerts
     
-    val context = LocalContext.current
 
     val locationPermissionState = rememberMultiplePermissionsState(
         permissions = listOf(
@@ -250,80 +939,115 @@ fun MainWeatherScreen(
         Scaffold(
             modifier = modifier.fillMaxSize(),
         bottomBar = {
-            NavigationBar(
-                containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF141318)) else Color.White,
-                contentColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
-            ) {
-                tabs.forEachIndexed { index, (title, icon) ->
-                    val showAlertBadge = index == 2 && allergenAlerts.isNotEmpty()
-                    NavigationBarItem(
-                        icon = {
-                            if (showAlertBadge) {
-                                BadgedBox(
-                                    badge = {
-                                        Badge(
-                                            containerColor = Color(0xFFE65100),
-                                            contentColor = Color.White
-                                        ) {
-                                            Text(
-                                                text = "${allergenAlerts.size}",
-                                                fontSize = 10.sp,
-                                                fontWeight = FontWeight.Bold
-                                            )
+            val currentDensity = LocalDensity.current
+            val navDensity = remember(currentDensity) {
+                Density(
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale.coerceIn(0.85f, 1.15f)
+                )
+            }
+            CompositionLocalProvider(LocalDensity provides navDensity) {
+                NavigationBar(
+                    containerColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF141318)) else Color.White,
+                    contentColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                ) {
+                    val totalAemetWarningsCount = remember(warningsState) {
+                        when (val state = warningsState) {
+                            is com.example.viewmodel.WarningsUiState.Success -> {
+                                state.warnings.count { warning ->
+                                    com.example.util.CanaryIslandDetector.isWarningRelevant(warning) &&
+                                        (com.example.util.CanaryIslandDetector.isWarningActive(warning) || com.example.util.CanaryIslandDetector.isWarningUpcoming(warning))
+                                }
+                            }
+                            else -> 0
+                        }
+                    }
+                    val totalAlertsBadgeCount = if (totalAemetWarningsCount > 0) totalAemetWarningsCount else allergenAlerts.size
+
+                    tabs.forEachIndexed { index, (title, icon) ->
+                        val showAlertBadge = index == 2 && totalAlertsBadgeCount > 0
+                        NavigationBarItem(
+                            icon = {
+                                if (showAlertBadge) {
+                                    BadgedBox(
+                                        badge = {
+                                            Badge(
+                                                containerColor = Color(0xFFE65100),
+                                                contentColor = Color.White
+                                            ) {
+                                                Text(
+                                                    text = "$totalAlertsBadgeCount",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1
+                                                )
+                                            }
                                         }
+                                    ) {
+                                        Icon(icon, contentDescription = title)
                                     }
-                                ) {
+                                } else {
                                     Icon(icon, contentDescription = title)
                                 }
-                            } else {
-                                Icon(icon, contentDescription = title)
-                            }
-                        },
-                        label = { Text(title, fontSize = 10.sp, maxLines = 1, overflow = androidx.compose.ui.text.style.TextOverflow.Ellipsis) },
-                        selected = pagerState.currentPage == index,
-                        onClick = {
-                            coroutineScope.launch {
-                                pagerState.animateScrollToPage(index)
-                            }
-                        },
-                        colors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = primaryCanaryYellow,
-                            selectedTextColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
-                            indicatorColor = Color(0xFF004993),
-                            unselectedIconColor = if (isDarkTheme) Color.LightGray else Color.DarkGray,
-                            unselectedTextColor = if (isDarkTheme) Color.LightGray else Color.DarkGray
+                            },
+                            label = { Text(title, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                            selected = pagerState.currentPage == index,
+                            onClick = {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(index)
+                                }
+                            },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = primaryCanaryYellow,
+                                selectedTextColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
+                                indicatorColor = Color(0xFF004993),
+                                unselectedIconColor = if (isDarkTheme) Color.LightGray else Color.DarkGray,
+                                unselectedTextColor = if (isDarkTheme) Color.LightGray else Color.DarkGray
+                            )
                         )
-                    )
+                    }
                 }
             }
         },
         topBar = {
-            // Elegant header "ClimaCanarias 🇮🇨 con 💛 por AItor Santana"
-            TopAppBar(
-                title = {
-                    Column {
-                        Text(
-                            text = "ClimaCanarias 🇮🇨",
-                            fontSize = 20.sp,
-                            fontWeight = FontWeight.Black,
-                            color = Color.White
-                        )
-                        Text(
-                            text = "con 💛 por AItor Santana",
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = if (isDarkTheme) primaryCanaryYellow else Color(0xFFFFD600),
-                            modifier = Modifier
-                                .testTag("hidden_api_stats_trigger")
-                                .clip(RoundedCornerShape(4.dp))
-                                .clickable {
-                                    showApiStatsModal = true
-                                }
-                        )
-                    }
-                },
+            val currentDensity = LocalDensity.current
+            val topDensity = remember(currentDensity) {
+                Density(
+                    density = currentDensity.density,
+                    fontScale = currentDensity.fontScale.coerceIn(0.85f, 1.20f)
+                )
+            }
+            CompositionLocalProvider(LocalDensity provides topDensity) {
+                // Elegant header "ClimaCanarias 🇮🇨 con 💛 por AItor Santana"
+                TopAppBar(
+                    title = {
+                        Column {
+                            Text(
+                                text = "ClimaCanarias 🇮🇨",
+                                fontSize = 19.sp,
+                                fontWeight = FontWeight.Black,
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "con 💛 por AItor Santana",
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (isDarkTheme) primaryCanaryYellow else Color(0xFFFFD600),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier
+                                    .testTag("hidden_api_stats_trigger")
+                                    .clip(RoundedCornerShape(4.dp))
+                                    .clickable {
+                                        showApiStatsModal = true
+                                    }
+                            )
+                        }
+                    },
                 actions = {
-                    // Dark/Light Mode Switcher button
+                    // 1. Selector de modo Claro/Oscuro
                     IconButton(
                         onClick = { viewModel.toggleTheme() },
                         modifier = Modifier.testTag("theme_switcher")
@@ -334,44 +1058,28 @@ fun MainWeatherScreen(
                         )
                     }
 
-                    // Hamburger Menu
-                    Box {
-                        IconButton(
-                            onClick = { showMainMenu = true },
-                            modifier = Modifier.testTag("main_menu_btn")
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Menu,
-                                contentDescription = "Menú Principal",
-                                tint = Color.White
-                            )
-                        }
-                        
-                        DropdownMenu(
-                            expanded = showMainMenu,
-                            onDismissRequest = { showMainMenu = false }
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text("Favoritos") },
-                                onClick = {
-                                    showMainMenu = false
-                                    showFavoritesModal = true
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Favorite, contentDescription = null, modifier = Modifier.size(20.dp))
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Ajustes") },
-                                onClick = {
-                                    showMainMenu = false
-                                    showSettingsScreen = true
-                                },
-                                leadingIcon = {
-                                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(20.dp))
-                                }
-                            )
-                        }
+                    // 2. Favoritos (Icono Estrella)
+                    IconButton(
+                        onClick = { showFavoritesModal = true },
+                        modifier = Modifier.testTag("favorites_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Star,
+                            contentDescription = "Favoritos",
+                            tint = Color.White
+                        )
+                    }
+
+                    // 3. Ajustes
+                    IconButton(
+                        onClick = { showSettingsScreen = true },
+                        modifier = Modifier.testTag("settings_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Settings,
+                            contentDescription = "Ajustes",
+                            tint = Color.White
+                        )
                     }
                 },
                 colors = TopAppBarDefaults.topAppBarColors(
@@ -379,6 +1087,7 @@ fun MainWeatherScreen(
                     titleContentColor = Color.White
                 )
             )
+            }
         },
         containerColor = appBackgroundColor
     ) { innerPadding ->
@@ -390,6 +1099,7 @@ fun MainWeatherScreen(
         ) {
             HorizontalPager(
                 state = pagerState,
+                userScrollEnabled = pagerState.currentPage != 4 || activeSatelliteSubTab == com.example.data.SatelliteSubTab.SATELLITE,
                 modifier = Modifier.weight(1f).fillMaxWidth(),
                 verticalAlignment = Alignment.Top
             ) { page ->
@@ -428,17 +1138,6 @@ fun MainWeatherScreen(
                             }
                         )
 
-            // Dynamic prioritized aerobiological allergy warning banner
-            AllergyWarningBanner(
-                alerts = allergenAlerts,
-                isDarkTheme = isDarkTheme,
-                isAmoledTheme = isAmoledTheme,
-                onOpenAlertsTab = {
-                    coroutineScope.launch {
-                        pagerState.animateScrollToPage(2)
-                    }
-                }
-            )
 
             // 3. Highlighted regional extreme AEMET Alert card
             AnimatedVisibility(
@@ -446,8 +1145,8 @@ fun MainWeatherScreen(
                 enter = expandVertically() + fadeIn(),
                 exit = shrinkVertically() + fadeOut()
             ) {
-                if (aemetAlert != null) {
-                    val isHeatRedWarning = aemetAlert!!.contains("ROJA")
+                aemetAlert?.let { alertText ->
+                    val isHeatRedWarning = alertText.contains("ROJA")
                     val alertColor = if (isHeatRedWarning) Color(0xFFD32F2F) else Color(0xFFE65100)
 
                     Card(
@@ -481,7 +1180,7 @@ fun MainWeatherScreen(
                                 )
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
-                                    text = aemetAlert!!,
+                                    text = alertText,
                                     fontSize = 12.sp,
                                     color = onSurfaceColor,
                                     lineHeight = 16.sp
@@ -575,55 +1274,178 @@ fun MainWeatherScreen(
                             onSurfaceColor = onSurfaceColor
                         )
 
-                        // AEMET ALERTS for Current City
+                        // Dynamic prioritized aerobiological allergy warning banner (debajo del widget principal de clima)
+                        AllergyWarningBanner(
+                            alerts = allergenAlerts,
+                            isDarkTheme = isDarkTheme,
+                            isAmoledTheme = isAmoledTheme,
+                            onOpenAlertsTab = {
+                                coroutineScope.launch {
+                                    pagerState.animateScrollToPage(2)
+                                }
+                            }
+                        )
+
+                        // Banner de Emergencia Activa del Gobierno de Canarias (1-1-2 / PEFMA)
+                        val homeGobCanAlert = remember(activeGobCanAlert, selectedCity, gobCanAlertsState) {
+                            val state = gobCanAlertsState
+                            val city = selectedCity
+                            if (state is GobCanAlertsUiState.Success && city != null) {
+                                state.declarations.firstOrNull { declaration ->
+                                    declaration.isActive &&
+                                    !declaration.isSupersededOrFinalized &&
+                                    (declaration.level == GobCanEmergencyLevel.ALERTA_MAXIMA ||
+                                     declaration.level == GobCanEmergencyLevel.ALERTA ||
+                                     declaration.level == GobCanEmergencyLevel.EMERGENCIA ||
+                                     declaration.level == GobCanEmergencyLevel.PREALERTA) &&
+                                    com.example.util.AemetZoneDetector.doesGobCanAlertAffectLocation(
+                                        declaration = declaration,
+                                        cityName = city.name,
+                                        lat = city.latitude,
+                                        lon = city.longitude
+                                    )
+                                }
+                            } else if (selectedCity == null) {
+                                activeGobCanAlert
+                            } else {
+                                null
+                            }
+                        }
+                        if (homeGobCanAlert != null) {
+                            GobCanActiveEmergencyBanner(
+                                declaration = homeGobCanAlert,
+                                isDarkTheme = isDarkTheme,
+                                onViewDetailsClick = {
+                                    coroutineScope.launch {
+                                        pagerState.animateScrollToPage(2)
+                                    }
+                                }
+                            )
+                        }
+
+                        // AEMET ALERTS for Current City (Solo avisos activos de la zona meteorológica delimitada de la localidad seleccionada)
                         val currentCity = selectedCity
                         if (currentCity != null && warningsState is WarningsUiState.Success) {
-                            val islandName = getIslandForCity(currentCity.name, currentCity.latitude, currentCity.longitude)
+                            val aemetZone = com.example.util.AemetZoneDetector.getAemetZoneForCity(
+                                cityName = currentCity.name,
+                                lat = currentCity.latitude,
+                                lon = currentCity.longitude
+                            )
                             val cityAlerts = (warningsState as WarningsUiState.Success).warnings.filter { warning ->
-                                val ambito = warning.ambitoGeografico?.lowercase() ?: ""
-                                val cityMatch = ambito.contains(currentCity.name.lowercase())
-                                val islandMatch = islandName.isNotEmpty() && ambito.contains(islandName.lowercase())
-                                (cityMatch || islandMatch) && isWarningActive(warning)
+                                com.example.util.AemetZoneDetector.doesWarningMatchZone(warning.ambitoGeografico, aemetZone) &&
+                                        com.example.util.CanaryIslandDetector.isWarningActive(warning)
                             }
                             if (cityAlerts.isNotEmpty()) {
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     cityAlerts.forEach { warning ->
+                                        val temporalInfo = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(warning)
                                         val warningColor = when (warning.nivel?.lowercase()) {
                                             "rojo" -> Color(0xFFD32F2F)
                                             "naranja" -> Color(0xFFF57C00)
                                             "amarillo" -> Color(0xFFFBC02D)
                                             else -> if (isDarkTheme) Color.White else Color.Black
                                         }
+                                        val badgeBg = when (temporalInfo.status) {
+                                            com.example.util.WarningTemporalStatus.ACTIVE -> Color(0xFF2E7D32)
+                                            com.example.util.WarningTemporalStatus.TONIGHT -> Color(0xFF512DA8)
+                                            com.example.util.WarningTemporalStatus.TOMORROW -> Color(0xFF0277BD)
+                                            com.example.util.WarningTemporalStatus.UPCOMING -> Color(0xFFE65100)
+                                        }
+
                                         Card(
                                             colors = CardDefaults.cardColors(containerColor = cardBackgroundColor),
+                                            border = BorderStroke(1.5.dp, warningColor.copy(alpha = 0.6f)),
+                                            shape = RoundedCornerShape(12.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(modifier = Modifier.padding(12.dp)) {
-                                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                                    Icon(Icons.Default.Warning, contentDescription = null, tint = warningColor, modifier = Modifier.size(20.dp))
-                                                    Spacer(modifier = Modifier.width(8.dp))
-                                                    Text(
-                                                        text = warning.fenomeno ?: "Aviso",
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = warningColor
-                                                    )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                                        Icon(Icons.Default.Warning, contentDescription = null, tint = warningColor, modifier = Modifier.size(20.dp))
+                                                        Spacer(modifier = Modifier.width(8.dp))
+                                                        Text(
+                                                            text = "${warning.fenomeno ?: "Aviso"} (${warning.nivel?.uppercase() ?: "AVISO"})",
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = warningColor
+                                                        )
+                                                    }
+                                                    Surface(
+                                                        color = badgeBg.copy(alpha = 0.15f),
+                                                        border = BorderStroke(1.dp, badgeBg.copy(alpha = 0.6f)),
+                                                        shape = RoundedCornerShape(12.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = temporalInfo.badgeText,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = badgeBg,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
                                                 }
-                                                if (!warning.ambitoGeografico.isNullOrEmpty()) {
-                                                    Spacer(modifier = Modifier.height(4.dp))
-                                                    Text(
-                                                        text = warning.ambitoGeografico,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = onSurfaceColor
-                                                    )
-                                                }
+
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = "Zona oficial: $aemetZone",
+                                                    fontSize = 12.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                                )
+
+                                                Spacer(modifier = Modifier.height(2.dp))
+                                                Text(
+                                                    text = "Validez: ${temporalInfo.timeRangeText}",
+                                                    fontSize = 11.sp,
+                                                    color = onSurfaceColor.copy(alpha = 0.75f)
+                                                )
                                                 if (!warning.descripcion.isNullOrEmpty()) {
                                                     Spacer(modifier = Modifier.height(4.dp))
                                                     Text(
                                                         text = warning.descripcion,
-                                                        fontSize = 13.sp,
-                                                        color = onSurfaceColor.copy(alpha = 0.8f)
+                                                        fontSize = 12.sp,
+                                                        color = onSurfaceColor.copy(alpha = 0.85f)
                                                     )
+                                                }
+
+                                                // Recomendación Oficial AEMET según Plan Meteoalerta v9
+                                                val recommendationHeadline = com.example.util.AemetZoneDetector.getOfficialRecommendationHeadline(warning.nivel)
+                                                val recommendationText = com.example.util.AemetZoneDetector.getOfficialRecommendation(warning.nivel)
+                                                Surface(
+                                                    color = warningColor.copy(alpha = 0.10f),
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    border = BorderStroke(1.dp, warningColor.copy(alpha = 0.35f)),
+                                                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(8.dp),
+                                                        verticalAlignment = Alignment.Top,
+                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = Icons.Default.Info,
+                                                            contentDescription = null,
+                                                            tint = warningColor,
+                                                            modifier = Modifier.size(16.dp).padding(top = 1.dp)
+                                                        )
+                                                        Column {
+                                                            Text(
+                                                                text = recommendationHeadline,
+                                                                fontSize = 11.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = warningColor
+                                                            )
+                                                            Text(
+                                                                text = recommendationText,
+                                                                fontSize = 11.sp,
+                                                                color = onSurfaceColor.copy(alpha = 0.9f),
+                                                                lineHeight = 15.sp
+                                                            )
+                                                        }
+                                                    }
                                                 }
                                             }
                                         }
@@ -668,8 +1490,22 @@ fun MainWeatherScreen(
                             dailyForecast = state.data.dailyForecast,
                             isCelsius = isCelsius,
                             isDarkTheme = isDarkTheme,
-                            isAmoledTheme = isAmoledTheme
+                            isAmoledTheme = isAmoledTheme,
+                            onDayClick = { dayItem ->
+                                selectedDailyForecastItem = dayItem
+                            }
                         )
+
+                        // Modal BottomSheet de previsión detallada (estilo Google Weather)
+                        selectedDailyForecastItem?.let { dayItem ->
+                            DailyForecastDetailBottomSheet(
+                                item = dayItem,
+                                isCelsius = isCelsius,
+                                isDarkTheme = isDarkTheme,
+                                isAmoledTheme = isAmoledTheme,
+                                onDismissRequest = { selectedDailyForecastItem = null }
+                            )
+                        }
                     }
 
                     is WeatherUiState.Error -> {
@@ -727,14 +1563,14 @@ fun MainWeatherScreen(
                                     onClearSelection = { viewModel.clearSelectedBeach() }
                                 )
                             }
-                            if (selectedBeach != null) {
-                                val isFavoriteMode = favoriteBeaches.any { it.id == selectedBeach!!.id }
+                            selectedBeach?.let { beach ->
+                                val isFavoriteMode = favoriteBeaches.any { it.id == beach.id }
                                 IconButton(
                                     onClick = {
                                         if (isFavoriteMode) {
-                                            favoriteBeaches.find { it.id == selectedBeach!!.id }?.let { viewModel.removeFavoriteBeach(it) }
+                                            favoriteBeaches.find { it.id == beach.id }?.let { viewModel.removeFavoriteBeach(it) }
                                         } else {
-                                            viewModel.addFavoriteBeach(selectedBeach!!.id, selectedBeach!!.nombre)
+                                            viewModel.addFavoriteBeach(beach.id, beach.nombre)
                                         }
                                     }
                                 ) {
@@ -762,109 +1598,488 @@ fun MainWeatherScreen(
                             Box(modifier = Modifier.fillMaxSize()) {
                                 
                             
-                            val islasCanarias = listOf("El Hierro", "Fuerteventura", "Gran Canaria", "La Gomera", "La Palma", "Lanzarote", "Tenerife")
-                            when (val state = warningsState) {
-                    is WarningsUiState.Idle, is WarningsUiState.Loading -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = primaryCanaryYellow)
-                        }
-                    }
-                    is WarningsUiState.Error -> {
-                        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                            Text(
-                                text = state.message,
-                                color = MaterialTheme.colorScheme.error,
-                                textAlign = TextAlign.Center,
-                                modifier = Modifier.padding(16.dp)
-                            )
-                        }
-                    }
-                    is WarningsUiState.Success -> {
-                        val warnings = state.warnings
-                        LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            verticalArrangement = Arrangement.spacedBy(16.dp)
-                        ) {
+                            val islasCanarias = listOf("Lanzarote y La Graciosa", "Fuerteventura", "Gran Canaria", "Tenerife", "La Gomera", "La Palma", "El Hierro")
+                            var temporalFilter by rememberSaveable { mutableIntStateOf(0) }
+                            var expandedIslands by rememberSaveable { mutableStateOf(setOf<String>()) }
+                            var alertsViewMode by rememberSaveable { mutableIntStateOf(0) }
+
+                            Column(
+                                modifier = Modifier.fillMaxSize(),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                // Banner de Emergencia Activa del Gobierno de Canarias (1-1-2 / PEFMA)
+                                val currentGobCanAlert = activeGobCanAlert
+                                if (currentGobCanAlert != null && alertsViewMode != 2) {
+                                    GobCanActiveEmergencyBanner(
+                                        declaration = currentGobCanAlert,
+                                        isDarkTheme = isDarkTheme,
+                                        onViewDetailsClick = { alertsViewMode = 2 }
+                                    )
+                                }
+
+                                // Selector de vista: [📋 Lista AEMET] [🗺️ Mapa AEMET] [🏛️ 1-1-2 Canarias]
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val listSelected = alertsViewMode == 0
+                                    val mapSelected = alertsViewMode == 1
+                                    val gobCanSelected = alertsViewMode == 2
+
+                                    Surface(
+                                        onClick = { alertsViewMode = 0 },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (listSelected) (if (isDarkTheme) Color(0xFF0284C7) else Color(0xFF004993)) else cardBackgroundColor,
+                                        border = BorderStroke(1.dp, if (listSelected) Color(0xFF38BDF8) else onSurfaceColor.copy(alpha = 0.15f)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "📋 Lista AEMET",
+                                                fontWeight = if (listSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 12.sp,
+                                                color = if (listSelected) Color.White else onSurfaceColor
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = { alertsViewMode = 1 },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (mapSelected) (if (isDarkTheme) Color(0xFF0284C7) else Color(0xFF004993)) else cardBackgroundColor,
+                                        border = BorderStroke(1.dp, if (mapSelected) Color(0xFF38BDF8) else onSurfaceColor.copy(alpha = 0.15f)),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "🗺️ Mapa AEMET",
+                                                fontWeight = if (mapSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 12.sp,
+                                                color = if (mapSelected) Color.White else onSurfaceColor
+                                            )
+                                        }
+                                    }
+
+                                    Surface(
+                                        onClick = { alertsViewMode = 2 },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = if (gobCanSelected) (if (isDarkTheme) Color(0xFF0284C7) else Color(0xFF004993)) else cardBackgroundColor,
+                                        border = BorderStroke(1.dp, if (gobCanSelected) Color(0xFF38BDF8) else onSurfaceColor.copy(alpha = 0.15f)),
+                                        modifier = Modifier.weight(1.15f)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(vertical = 10.dp),
+                                            horizontalArrangement = Arrangement.Center,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = "🏛️ 1-1-2 Canarias",
+                                                fontWeight = if (gobCanSelected) FontWeight.Bold else FontWeight.Medium,
+                                                fontSize = 12.sp,
+                                                color = if (gobCanSelected) Color.White else onSurfaceColor
+                                            )
+                                            if (currentGobCanAlert != null) {
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(7.dp)
+                                                        .clip(CircleShape)
+                                                        .background(Color(currentGobCanAlert.level.colorHex))
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if (alertsViewMode == 2) {
+                                    GobCanAlertsView(
+                                        state = gobCanAlertsState,
+                                        isDarkTheme = isDarkTheme,
+                                        cardBackgroundColor = cardBackgroundColor,
+                                        onSurfaceColor = onSurfaceColor,
+                                        onRefresh = { viewModel.loadGobCanAlerts(forceRefresh = true) }
+                                    )
+                                } else {
+                                    when (val state = warningsState) {
+                                        is WarningsUiState.Idle, is WarningsUiState.Loading -> {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                CircularProgressIndicator(color = primaryCanaryYellow)
+                                            }
+                                        }
+                                        is WarningsUiState.Error -> {
+                                            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = state.message,
+                                                    color = MaterialTheme.colorScheme.error,
+                                                    textAlign = TextAlign.Center,
+                                                    modifier = Modifier.padding(16.dp)
+                                                )
+                                            }
+                                        }
+                                        is WarningsUiState.Success -> {
+                                            val warnings = state.warnings
+                                            val activeWarningsCount = warnings.count { com.example.util.CanaryIslandDetector.isWarningActive(it) }
+                                            val upcomingWarningsCount = warnings.count { com.example.util.CanaryIslandDetector.isWarningUpcoming(it) }
+                                            val totalRelevantCount = activeWarningsCount + upcomingWarningsCount
+
+                                            if (alertsViewMode == 1) {
+                                                com.example.ui.components.AemetNavigableMapView(
+                                                    warnings = warnings,
+                                                    isDarkTheme = isDarkTheme,
+                                                    cardBackgroundColor = cardBackgroundColor,
+                                                    onSurfaceColor = onSurfaceColor
+                                                )
+                                            } else {
+                                                LazyColumn(
+                                                    modifier = Modifier.fillMaxSize(),
+                                                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                                                ) {
                             // 1. AEMET Meteorological Warning Alerts by Island
                             item {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Warning,
-                                        contentDescription = null,
-                                        tint = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
-                                        modifier = Modifier.size(24.dp)
-                                    )
-                                    Text(
-                                        text = "Avisos Meteorológicos Oficiales (AEMET)",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 17.sp,
-                                        color = onSurfaceColor
-                                    )
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    // Encabezado descriptivo alineado con el estilo del Mapa de Avisos
+                                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        Text(
+                                            text = "Avisos AEMET Canarias",
+                                            fontSize = 17.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = onSurfaceColor
+                                        )
+                                        Text(
+                                            text = "Consulta el detalle y estado de los avisos meteorológicos por islas y zonas.",
+                                            fontSize = 12.sp,
+                                            color = onSurfaceColor.copy(alpha = 0.7f)
+                                        )
+                                    }
+
+                                    // Filter chips condicionales para avisos En curso y Previstos
+                                    val filterOptions = remember(totalRelevantCount, activeWarningsCount, upcomingWarningsCount) {
+                                        buildList {
+                                            add("Todos ($totalRelevantCount)" to 0)
+                                            if (activeWarningsCount > 0) {
+                                                add("⚡ En curso ($activeWarningsCount)" to 1)
+                                            }
+                                            if (upcomingWarningsCount > 0) {
+                                                add("🔮 Previstos ($upcomingWarningsCount)" to 2)
+                                            }
+                                        }
+                                    }
+
+                                    if (filterOptions.none { it.second == temporalFilter }) {
+                                        temporalFilter = 0
+                                    }
+
+                                    if (filterOptions.size > 1) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            filterOptions.forEach { (label, index) ->
+                                                val isSelected = temporalFilter == index
+                                                val bg = if (isSelected) {
+                                                    if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                                } else {
+                                                    if (isDarkTheme) Color(0xFF262330) else Color(0xFFE8EEF5)
+                                                }
+                                                val fg = if (isSelected) {
+                                                    if (isDarkTheme) Color.Black else Color.White
+                                                } else {
+                                                    onSurfaceColor
+                                                }
+                                                Surface(
+                                                    onClick = { temporalFilter = index },
+                                                    shape = RoundedCornerShape(20.dp),
+                                                    color = bg,
+                                                    border = if (!isSelected) BorderStroke(1.dp, onSurfaceColor.copy(alpha = 0.15f)) else null
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                                        color = fg,
+                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
                             items(islasCanarias) { isla ->
-                                val alertasIsla = warnings.filter { 
-                                    it.ambitoGeografico?.contains(isla, ignoreCase = true) == true && isWarningActive(it)
+                                val allIslandWarnings = warnings.filter { warning ->
+                                    val islandMatches = when (isla) {
+                                        "Lanzarote y La Graciosa" -> warning.ambitoGeografico?.contains("Lanzarote", ignoreCase = true) == true ||
+                                                warning.ambitoGeografico?.contains("Graciosa", ignoreCase = true) == true
+                                        else -> warning.ambitoGeografico?.contains(isla, ignoreCase = true) == true
+                                    }
+                                    val isRelevant = com.example.util.CanaryIslandDetector.isWarningRelevant(warning)
+                                    islandMatches && isRelevant
                                 }
-                                
-                                Column(modifier = Modifier.fillMaxWidth()) {
-                                    Text(
-                                        text = isla,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 18.sp,
-                                        color = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
-                                        modifier = Modifier.padding(bottom = 8.dp)
+
+                                val enCursoCount = allIslandWarnings.count { warning ->
+                                    val status = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(warning).status
+                                    status == com.example.util.WarningTemporalStatus.ACTIVE || status == com.example.util.WarningTemporalStatus.TONIGHT
+                                }
+                                val previstasCount = allIslandWarnings.count { warning ->
+                                    val status = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(warning).status
+                                    status == com.example.util.WarningTemporalStatus.TOMORROW || status == com.example.util.WarningTemporalStatus.UPCOMING
+                                }
+                                val totalIslandAlertsCount = allIslandWarnings.size
+
+                                // Subtexto informativo condicional bajo el título:
+                                // "Debajo de cada título de cada desplegable aparecerá un pequeño texto informativo de cuántas alertas 'en curso' o 'previstas' tiene cada isla. Si no existen alertas, no mostrará el texto."
+                                val islandSubtext = when {
+                                    enCursoCount > 0 && previstasCount > 0 -> "$enCursoCount en curso · $previstasCount previstas"
+                                    enCursoCount > 0 -> "$enCursoCount en curso"
+                                    previstasCount > 0 -> "$previstasCount previstas"
+                                    else -> null
+                                }
+
+                                val filteredAlertasIsla = allIslandWarnings.filter { warning ->
+                                    when (temporalFilter) {
+                                        1 -> com.example.util.CanaryIslandDetector.isWarningActive(warning)
+                                        2 -> com.example.util.CanaryIslandDetector.isWarningUpcoming(warning)
+                                        else -> true
+                                    }
+                                }
+
+                                // Ordenación cronológica estricta dentro del desplegable:
+                                // primero alertas "en curso" (ACTIVE/TONIGHT), luego "mañana" (TOMORROW) y finalmente "previstas" (UPCOMING)
+                                val sortedAlertasIsla = remember(filteredAlertasIsla) {
+                                    filteredAlertasIsla.sortedWith(
+                                        compareBy<com.example.data.AemetWarningDomainData> { warning ->
+                                            val temporalInfo = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(warning)
+                                            when (temporalInfo.status) {
+                                                com.example.util.WarningTemporalStatus.ACTIVE -> 1
+                                                com.example.util.WarningTemporalStatus.TONIGHT -> 2
+                                                com.example.util.WarningTemporalStatus.TOMORROW -> 3
+                                                com.example.util.WarningTemporalStatus.UPCOMING -> 4
+                                            }
+                                        }.thenBy { warning ->
+                                            com.example.util.CanaryIslandDetector.parseWarningDate(warning.fechaInicio)?.time ?: Long.MAX_VALUE
+                                        }
                                     )
-                                    
-                                    if (alertasIsla.isEmpty()) {
-                                        Text(
-                                            text = "No hay alertas",
-                                            color = if (isDarkTheme) Color.LightGray else Color.DarkGray,
-                                            fontSize = 14.sp,
-                                            modifier = Modifier.padding(start = 8.dp)
-                                        )
-                                    } else {
-                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            alertasIsla.forEach { warning ->
-                                                val warningColor = when (warning.nivel?.lowercase()) {
-                                                    "rojo" -> Color(0xFFD32F2F)
-                                                    "naranja" -> Color(0xFFF57C00)
-                                                    "amarillo" -> Color(0xFFFBC02D)
-                                                    else -> if (isDarkTheme) Color.White else Color.Black
-                                                }
-                                                
-                                                Card(
-                                                    colors = CardDefaults.cardColors(containerColor = cardBackgroundColor),
-                                                    modifier = Modifier.fillMaxWidth()
+                                }
+
+                                val isExpanded = expandedIslands.contains(isla)
+
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            expandedIslands = if (isExpanded) {
+                                                expandedIslands - isla
+                                            } else {
+                                                expandedIslands + isla
+                                            }
+                                        },
+                                    colors = CardDefaults.cardColors(containerColor = cardBackgroundColor),
+                                    shape = RoundedCornerShape(14.dp),
+                                    border = BorderStroke(
+                                        width = if (enCursoCount > 0) 1.5.dp else 1.dp,
+                                        color = if (enCursoCount > 0) Color(0xFFD32F2F).copy(alpha = 0.55f)
+                                                else if (previstasCount > 0) Color(0xFFF57C00).copy(alpha = 0.4f)
+                                                else onSurfaceColor.copy(alpha = 0.12f)
+                                    )
+                                ) {
+                                    Column(modifier = Modifier.padding(14.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Column(modifier = Modifier.padding(12.dp)) {
-                                                        Text(
-                                                            text = warning.ambitoGeografico ?: "Zona no especificada",
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 14.sp,
-                                                            color = onSurfaceColor
-                                                        )
-                                                        Spacer(modifier = Modifier.height(4.dp))
-                                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                                            Icon(Icons.Default.Warning, contentDescription = null, tint = warningColor, modifier = Modifier.size(20.dp))
+                                                    Text(
+                                                        text = isla,
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 17.sp,
+                                                        color = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993)
+                                                    )
+                                                    if (totalIslandAlertsCount > 0) {
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = if (enCursoCount > 0) Color(0xFFD32F2F) else Color(0xFFF57C00)
+                                                        ) {
                                                             Text(
-                                                                text = warning.fenomeno ?: "Aviso",
+                                                                text = "$totalIslandAlertsCount",
+                                                                color = Color.White,
+                                                                fontSize = 11.sp,
                                                                 fontWeight = FontWeight.Bold,
-                                                                fontSize = 14.sp,
-                                                                color = warningColor
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                                             )
                                                         }
-                                                        if (!warning.descripcion.isNullOrEmpty()) {
-                                                            Spacer(modifier = Modifier.height(4.dp))
-                                                            Text(
-                                                                text = warning.descripcion,
-                                                                fontSize = 13.sp,
-                                                                color = onSurfaceColor.copy(alpha = 0.8f)
-                                                            )
+                                                    }
+                                                }
+
+                                                if (islandSubtext != null) {
+                                                    Spacer(modifier = Modifier.height(3.dp))
+                                                    Text(
+                                                        text = islandSubtext,
+                                                        fontSize = 12.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = if (enCursoCount > 0) Color(0xFFE65100) else onSurfaceColor.copy(alpha = 0.7f)
+                                                    )
+                                                }
+                                            }
+
+                                            IconButton(
+                                                onClick = {
+                                                    expandedIslands = if (isExpanded) {
+                                                        expandedIslands - isla
+                                                    } else {
+                                                        expandedIslands + isla
+                                                    }
+                                                },
+                                                modifier = Modifier.size(36.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                                    contentDescription = if (isExpanded) "Plegar avisos de $isla" else "Desplegar avisos de $isla",
+                                                    tint = onSurfaceColor.copy(alpha = 0.75f)
+                                                )
+                                            }
+                                        }
+
+                                        AnimatedVisibility(
+                                            visible = isExpanded,
+                                            enter = expandVertically() + fadeIn(),
+                                            exit = shrinkVertically() + fadeOut()
+                                        ) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(top = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                HorizontalDivider(
+                                                    thickness = 0.8.dp,
+                                                    color = onSurfaceColor.copy(alpha = 0.12f)
+                                                )
+
+                                                if (sortedAlertasIsla.isEmpty()) {
+                                                    Text(
+                                                        text = if (totalIslandAlertsCount == 0) {
+                                                            "Sin avisos meteorológicos activos ni previstos"
+                                                        } else {
+                                                            "Sin avisos para el filtro seleccionado"
+                                                        },
+                                                        color = if (isDarkTheme) Color.LightGray else Color.DarkGray,
+                                                        fontSize = 13.sp,
+                                                        modifier = Modifier.padding(vertical = 8.dp, horizontal = 4.dp)
+                                                    )
+                                                } else {
+                                                    sortedAlertasIsla.forEach { warning ->
+                                                        val temporalInfo = com.example.util.CanaryIslandDetector.getWarningTemporalInfo(warning)
+                                                        val warningColor = when (warning.nivel?.lowercase()) {
+                                                            "rojo" -> Color(0xFFD32F2F)
+                                                            "naranja" -> Color(0xFFF57C00)
+                                                            "amarillo" -> Color(0xFFFBC02D)
+                                                            else -> if (isDarkTheme) Color.White else Color.Black
+                                                        }
+                                                        val badgeBg = when (temporalInfo.status) {
+                                                            com.example.util.WarningTemporalStatus.ACTIVE -> Color(0xFF2E7D32)
+                                                            com.example.util.WarningTemporalStatus.TONIGHT -> Color(0xFF512DA8)
+                                                            com.example.util.WarningTemporalStatus.TOMORROW -> Color(0xFF0277BD)
+                                                            com.example.util.WarningTemporalStatus.UPCOMING -> Color(0xFFE65100)
+                                                        }
+
+                                                        Card(
+                                                            colors = CardDefaults.cardColors(
+                                                                containerColor = if (isDarkTheme) Color(0xFF23212B) else Color(0xFFFFFFFF)
+                                                            ),
+                                                            border = BorderStroke(1.dp, warningColor.copy(alpha = 0.5f)),
+                                                            shape = RoundedCornerShape(10.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Column(modifier = Modifier.padding(12.dp)) {
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                                    modifier = Modifier.fillMaxWidth()
+                                                                ) {
+                                                                    Text(
+                                                                        text = warning.ambitoGeografico ?: "Zona no especificada",
+                                                                        fontWeight = FontWeight.SemiBold,
+                                                                        fontSize = 13.sp,
+                                                                        color = onSurfaceColor,
+                                                                        modifier = Modifier.weight(1f, fill = false)
+                                                                    )
+                                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                                    Surface(
+                                                                        color = badgeBg.copy(alpha = 0.15f),
+                                                                        border = BorderStroke(1.dp, badgeBg.copy(alpha = 0.6f)),
+                                                                        shape = RoundedCornerShape(12.dp)
+                                                                    ) {
+                                                                        Text(
+                                                                            text = temporalInfo.badgeText,
+                                                                            fontSize = 10.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = badgeBg,
+                                                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                                                        )
+                                                                    }
+                                                                }
+
+                                                                Spacer(modifier = Modifier.height(6.dp))
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        Icons.Default.Warning,
+                                                                        contentDescription = null,
+                                                                        tint = warningColor,
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "${warning.fenomeno ?: "Aviso"} (${warning.nivel?.uppercase() ?: "AVISO"})",
+                                                                        fontWeight = FontWeight.Bold,
+                                                                        fontSize = 13.sp,
+                                                                        color = warningColor
+                                                                    )
+                                                                }
+
+                                                                Spacer(modifier = Modifier.height(4.dp))
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.DateRange,
+                                                                        contentDescription = null,
+                                                                        tint = onSurfaceColor.copy(alpha = 0.7f),
+                                                                        modifier = Modifier.size(13.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = "Validez: ${temporalInfo.timeRangeText}",
+                                                                        fontSize = 11.sp,
+                                                                        fontWeight = FontWeight.Medium,
+                                                                        color = onSurfaceColor.copy(alpha = 0.8f)
+                                                                    )
+                                                                }
+
+                                                                if (!warning.descripcion.isNullOrEmpty()) {
+                                                                    Spacer(modifier = Modifier.height(6.dp))
+                                                                    Text(
+                                                                        text = warning.descripcion,
+                                                                        fontSize = 12.sp,
+                                                                        color = onSurfaceColor.copy(alpha = 0.85f)
+                                                                    )
+                                                                }
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -889,24 +2104,25 @@ fun MainWeatherScreen(
                 }
             }
         }
+    }
+}
+                        }
                         3 -> {
                             val stationsState by viewModel.aemetStationsUiState.collectAsStateWithLifecycle()
-                            var searchQuery by remember { mutableStateOf("") }
-                            var expandedStationId by remember { mutableStateOf<String?>(null) }
 
                             Column(
                                 modifier = Modifier.fillMaxSize(),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 OutlinedTextField(
-                                    value = searchQuery,
-                                    onValueChange = { searchQuery = it },
+                                    value = stationSearchQuery,
+                                    onValueChange = { stationSearchQuery = it },
                                     modifier = Modifier.fillMaxWidth(),
                                     placeholder = { Text("Buscar estación...") },
                                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                                     trailingIcon = {
-                                        if (searchQuery.isNotEmpty()) {
-                                            IconButton(onClick = { searchQuery = "" }) {
+                                        if (stationSearchQuery.isNotEmpty()) {
+                                            IconButton(onClick = { stationSearchQuery = "" }) {
                                                 Icon(Icons.Default.Close, contentDescription = "Limpiar")
                                             }
                                         }
@@ -981,9 +2197,9 @@ fun MainWeatherScreen(
                                         }
                                         is com.example.viewmodel.AemetStationsUiState.Success -> {
                                             val filteredStations = state.stations.filter {
-                                                it.nombre.lowercase().contains(searchQuery.lowercase()) ||
-                                                it.provincia.lowercase().contains(searchQuery.lowercase()) ||
-                                                it.indicativo.lowercase().contains(searchQuery.lowercase())
+                                                it.nombre.lowercase().contains(stationSearchQuery.lowercase()) ||
+                                                it.provincia.lowercase().contains(stationSearchQuery.lowercase()) ||
+                                                it.indicativo.lowercase().contains(stationSearchQuery.lowercase())
                                             }
 
                                             if (filteredStations.isEmpty()) {
@@ -992,14 +2208,25 @@ fun MainWeatherScreen(
                                                     contentAlignment = Alignment.Center
                                                 ) {
                                                     Text(
-                                                        text = "No se encontraron estaciones para \"$searchQuery\"",
+                                                        text = "No se encontraron estaciones para \"$stationSearchQuery\"",
                                                         color = Color.Gray,
                                                         fontSize = 14.sp,
                                                         textAlign = TextAlign.Center
                                                     )
                                                 }
                                             } else {
+                                                LaunchedEffect(expandedStationId, pagerState.currentPage) {
+                                                    if (expandedStationId != null && pagerState.currentPage == 3) {
+                                                        val targetIdx = filteredStations.indexOfFirst { it.indicativo == expandedStationId }
+                                                        if (targetIdx >= 0) {
+                                                            // +1 debido al primer item que es la cabecera con el conteo de estaciones
+                                                            stationsListState.animateScrollToItem(targetIdx + 1)
+                                                        }
+                                                    }
+                                                }
+
                                                 LazyColumn(
+                                                    state = stationsListState,
                                                     verticalArrangement = Arrangement.spacedBy(10.dp),
                                                     modifier = Modifier.fillMaxSize()
                                                 ) {
@@ -1048,7 +2275,9 @@ fun MainWeatherScreen(
                                                             text = station.nombre,
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = 15.sp,
-                                                            color = if (isDarkTheme) Color.White else Color(0xFF141318)
+                                                            color = if (isDarkTheme) Color.White else Color(0xFF141318),
+                                                            maxLines = 2,
+                                                            overflow = TextOverflow.Ellipsis
                                                         )
                                                         Spacer(modifier = Modifier.height(2.dp))
                                                         Row(
@@ -1074,20 +2303,45 @@ fun MainWeatherScreen(
                                                     }
                                                     
                                                     val isTenerife = station.provincia.lowercase().contains("tenerife") || station.provincia.lowercase().contains("cruz")
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .background(
-                                                                color = Color(0xFF004993),
-                                                                shape = RoundedCornerShape(6.dp)
-                                                            )
-                                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    val isFavoriteStation = favoriteStations.any { it.indicativo == station.indicativo }
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                                     ) {
-                                                        Text(
-                                                            text = if (isTenerife) "S.C. de Tenerife" else "Las Palmas",
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (isTenerife) Color.White else primaryCanaryYellow
-                                                        )
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .background(
+                                                                    color = Color(0xFF004993),
+                                                                    shape = RoundedCornerShape(6.dp)
+                                                                )
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = if (isTenerife) "S.C. de Tenerife" else "Las Palmas",
+                                                                fontSize = 10.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (isTenerife) Color.White else primaryCanaryYellow
+                                                            )
+                                                        }
+                                                        IconButton(
+                                                            onClick = {
+                                                                if (isFavoriteStation) {
+                                                                    favoriteStations.find { it.indicativo == station.indicativo }?.let {
+                                                                        viewModel.removeFavoriteStation(it)
+                                                                    }
+                                                                } else {
+                                                                    viewModel.addFavoriteStation(station.indicativo, station.nombre)
+                                                                }
+                                                            },
+                                                            modifier = Modifier.size(32.dp)
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = if (isFavoriteStation) Icons.Default.Star else Icons.Default.StarBorder,
+                                                                contentDescription = if (isFavoriteStation) "Quitar de favoritos" else "Añadir a favoritos",
+                                                                tint = if (isFavoriteStation) Color(0xFFFFD600) else Color.Gray,
+                                                                modifier = Modifier.size(22.dp)
+                                                            )
+                                                        }
                                                     }
                                                 }
 
@@ -1254,29 +2508,6 @@ fun MainWeatherScreen(
                                                                     }
                                                                 }
                                                             }
-                                                            Button(
-                                                                onClick = {
-                                                                    viewModel.addCustomFavorite(
-                                                                        name = station.nombre,
-                                                                        latitude = station.latitud,
-                                                                        longitude = station.longitud
-                                                                    )
-                                                                    
-                                                                },
-                                                                modifier = Modifier.fillMaxWidth(),
-                                                                colors = ButtonDefaults.buttonColors(
-                                                                    containerColor = if (isDarkTheme) primaryCanaryYellow else Color(0xFF004993),
-                                                                    contentColor = if (isDarkTheme) Color.Black else Color.White
-                                                                ),
-                                                                shape = RoundedCornerShape(8.dp)
-                                                            ) {
-                                                                Row(
-                                                                    verticalAlignment = Alignment.CenterVertically,
-                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                                                ) {
-                                                                    Text("Añadir a mis ubicaciones", fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                                                }
-                                                            }
                                                         }
                                                     }
                                                 }
@@ -1288,68 +2519,137 @@ fun MainWeatherScreen(
                         }
                     }
                 }
-
+            }
                         }
-                    }
                         4 -> {
-                            Box(modifier = Modifier.fillMaxWidth().height(500.dp)) {
-                        var isSatelliteLoading by remember { mutableStateOf(true) }
-                        androidx.compose.ui.viewinterop.AndroidView(
-                            factory = { context ->
-                                android.webkit.WebView(context).apply {
-                                    settings.javaScriptEnabled = true
-                                    settings.domStorageEnabled = true
-                                    settings.databaseEnabled = true
-                                    settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
-                                    settings.mediaPlaybackRequiresUserGesture = false
-                                    setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
-                                    webViewClient = object : android.webkit.WebViewClient() {
-                                        override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
-                                            return true
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .then(
+                                        if (activeSatelliteSubTab != com.example.data.SatelliteSubTab.SATELLITE) {
+                                            Modifier.verticalScroll(rememberScrollState())
+                                        } else Modifier
+                                    ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                SingleChoiceSegmentedButtonRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("satellite_subtab_row")
+                                ) {
+                                    val subTabs = com.example.data.SatelliteSubTab.entries
+                                    subTabs.forEachIndexed { index, subTab ->
+                                        val label = when (subTab) {
+                                            com.example.data.SatelliteSubTab.SATELLITE -> stringResource(R.string.sat_subtab_satellite)
+                                            com.example.data.SatelliteSubTab.WIND -> stringResource(R.string.sat_subtab_wind)
+                                            com.example.data.SatelliteSubTab.TIDES -> stringResource(R.string.sat_subtab_tides)
                                         }
+                                        SegmentedButton(
+                                            selected = activeSatelliteSubTab == subTab,
+                                            onClick = { activeSatelliteSubTab = subTab },
+                                            shape = SegmentedButtonDefaults.itemShape(index = index, count = subTabs.size),
+                                            modifier = Modifier
+                                                .heightIn(min = 48.dp)
+                                                .testTag(subTab.testTag),
+                                            label = {
+                                                Text(
+                                                    text = label,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    fontWeight = if (activeSatelliteSubTab == subTab) FontWeight.Bold else FontWeight.Medium
+                                                )
+                                            }
+                                        )
+                                    }
+                                }
 
-                                        override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
-                                            super.onPageFinished(view, url)
-                                            isSatelliteLoading = false
-                                            view?.evaluateJavascript("""
-                                                (function() {
-                                                    var target = document.getElementById('block-10593');
-                                                    if (target) {
-                                                        var node = target;
-                                                        while (node && node !== document.body) {
-                                                            if (node.classList) {
-                                                                node.classList.remove('hide-mobile');
-                                                                node.classList.remove('hide-tablet');
-                                                                node.classList.remove('hidden');
+                                when (activeSatelliteSubTab) {
+                                    com.example.data.SatelliteSubTab.SATELLITE -> {
+                                        Box(modifier = Modifier.fillMaxWidth().height(500.dp)) {
+                                            var isSatelliteLoading by remember { mutableStateOf(true) }
+                                            androidx.compose.ui.viewinterop.AndroidView(
+                                                factory = { context ->
+                                                    android.webkit.WebView(context).apply {
+                                                        settings.javaScriptEnabled = true
+                                                        settings.domStorageEnabled = true
+                                                        settings.databaseEnabled = true
+                                                        settings.cacheMode = android.webkit.WebSettings.LOAD_DEFAULT
+                                                        settings.mediaPlaybackRequiresUserGesture = false
+                                                        setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null)
+                                                        webViewClient = object : android.webkit.WebViewClient() {
+                                                            override fun onRenderProcessGone(view: android.webkit.WebView?, detail: android.webkit.RenderProcessGoneDetail?): Boolean {
+                                                                return true
                                                             }
-                                                            node.style.display = 'block';
-                                                            var siblings = node.parentNode.children;
-                                                            for (var i = 0; i < siblings.length; i++) {
-                                                                if (siblings[i] !== node && siblings[i].tagName !== 'SCRIPT' && siblings[i].tagName !== 'STYLE') {
-                                                                    siblings[i].style.display = 'none';
-                                                                }
+
+                                                            override fun onPageFinished(view: android.webkit.WebView?, url: String?) {
+                                                                super.onPageFinished(view, url)
+                                                                isSatelliteLoading = false
+                                                                view?.evaluateJavascript("""
+                                                                    (function() {
+                                                                        var target = document.getElementById('block-10593');
+                                                                        if (target) {
+                                                                            var node = target;
+                                                                            while (node && node !== document.body) {
+                                                                                if (node.classList) {
+                                                                                    node.classList.remove('hide-mobile');
+                                                                                    node.classList.remove('hide-tablet');
+                                                                                    node.classList.remove('hidden');
+                                                                                }
+                                                                                node.style.display = 'block';
+                                                                                var siblings = node.parentNode.children;
+                                                                                for (var i = 0; i < siblings.length; i++) {
+                                                                                    if (siblings[i] !== node && siblings[i].tagName !== 'SCRIPT' && siblings[i].tagName !== 'STYLE') {
+                                                                                        siblings[i].style.display = 'none';
+                                                                                    }
+                                                                                }
+                                                                                node = node.parentNode;
+                                                                            }
+                                                                            document.body.style.margin = '0';
+                                                                            document.body.style.padding = '0';
+                                                                        }
+                                                                    })();
+                                                                """.trimIndent(), null)
                                                             }
-                                                            node = node.parentNode;
                                                         }
-                                                        document.body.style.margin = '0';
-                                                        document.body.style.padding = '0';
+                                                        loadUrl("https://www.sat24.com/es-es/region/8000076")
                                                     }
-                                                })();
-                                            """.trimIndent(), null)
+                                                },
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                            if (isSatelliteLoading) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.align(Alignment.Center),
+                                                    color = primaryCanaryYellow
+                                                )
+                                            }
                                         }
                                     }
-                                    loadUrl("https://www.sat24.com/es-es/region/8000076")
+
+                                    com.example.data.SatelliteSubTab.WIND -> {
+                                        val activeWarningsList = (warningsState as? com.example.viewmodel.WarningsUiState.Success)?.warnings.orEmpty()
+                                        com.example.ui.components.WindInteractiveMapView(
+                                            state = windMapState,
+                                            warnings = activeWarningsList,
+                                            onRetry = { viewModel.loadWindMap(forceRefresh = true) },
+                                            onRefresh = { viewModel.loadWindMap(forceRefresh = true) }
+                                        )
+                                    }
+
+                                    com.example.data.SatelliteSubTab.TIDES -> {
+                                        com.example.ui.components.TideInteractiveMapView(
+                                            state = tideMapState,
+                                            onRetry = { viewModel.loadTideMap(forceRefresh = true) },
+                                            onRefresh = { viewModel.loadTideMap(forceRefresh = true) },
+                                            onOpenBeach = { beachId ->
+                                                viewModel.selectBeachId(beachId)
+                                                coroutineScope.launch {
+                                                    pagerState.animateScrollToPage(1)
+                                                }
+                                            }
+                                        )
+                                    }
                                 }
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
-                        if (isSatelliteLoading) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.align(Alignment.Center),
-                                color = primaryCanaryYellow
-                            )
-                        }
-                    }
+                            }
                         }
                     }
                 }
@@ -1359,7 +2659,9 @@ fun MainWeatherScreen(
     
     if (showFavoritesModal) {
         AlertDialog(
-            modifier = Modifier.padding(vertical = 32.dp, horizontal = 24.dp),
+            modifier = Modifier
+                .padding(vertical = 16.dp, horizontal = 16.dp)
+                .fillMaxWidth(),
             titleContentColor = onSurfaceColor,
             textContentColor = onSurfaceColor,
             containerColor = if (isDarkTheme) Color.Black else Color.White,
@@ -1368,7 +2670,9 @@ fun MainWeatherScreen(
                 Text(
                     text = "Tus Favoritos", color = onSurfaceColor,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 18.sp
+                    fontSize = 18.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             },
             text = {
@@ -1376,7 +2680,7 @@ fun MainWeatherScreen(
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .heightIn(max = 450.dp)
+                        .heightIn(max = 400.dp)
                 ) {
                     item {
                         Text("Zonas (Clima)", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
@@ -1425,6 +2729,57 @@ fun MainWeatherScreen(
                                     text = beach.name,
                                     modifier = Modifier.padding(16.dp)
                                 )
+                            }
+                        }
+                    }
+
+                    item {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text("Estaciones AEMET", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    }
+                    if (favoriteStations.isEmpty()) {
+                        item { Text("No hay estaciones favoritas", color = Color.Gray) }
+                    } else {
+                        items(favoriteStations) { stationFav ->
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        showFavoritesModal = false
+                                        coroutineScope.launch {
+                                            stationSearchQuery = ""
+                                            expandedStationId = stationFav.indicativo
+                                            pagerState.animateScrollToPage(3)
+                                            viewModel.loadAemetStationObservation(stationFav.indicativo)
+                                        }
+                                    },
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = stationFav.name,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                        Text(
+                                            text = "Cod: ${stationFav.indicativo}",
+                                            fontSize = 11.sp,
+                                            color = Color.Gray
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Star,
+                                        contentDescription = null,
+                                        tint = Color(0xFFFFD600),
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1759,7 +3114,8 @@ fun DailyForecastBlock(
     isCelsius: Boolean,
     isDarkTheme: Boolean,
     isAmoledTheme: Boolean = false,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDayClick: (DailyForecastItem) -> Unit = {}
 ) {
     val primaryCanaryYellow = Color(0xFFFFD600)
     val cardBackgroundColor = if (isDarkTheme) (if (isAmoledTheme) Color.Black else Color(0xFF1E1C24)) else Color.White
@@ -1855,7 +3211,9 @@ fun DailyForecastBlock(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 8.dp),
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onDayClick(item) }
+                            .padding(horizontal = 6.dp, vertical = 9.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         // 1. Day Name
@@ -2006,18 +3364,7 @@ private fun getIslandForCity(cityName: String, lat: Double, lon: Double): String
 }
 
 private fun isWarningActive(warning: com.example.data.AemetWarningDomainData): Boolean {
-    val inicio = warning.fechaInicio
-    val fin = warning.fechaFin
-    if (inicio == null || fin == null) return true // Cannot determine exact time, keep it
-    return try {
-        val sdf = SimpleDateFormat("HH:mm dd-MM-yyyy", Locale.getDefault())
-        val startDate = sdf.parse(inicio)
-        val endDate = sdf.parse(fin)
-        val now = Date()
-        (startDate != null && endDate != null && !now.before(startDate) && !now.after(endDate))
-    } catch (e: Exception) {
-        true
-    }
+    return com.example.util.CanaryIslandDetector.isWarningActive(warning)
 }
 fun getWindDirectionCode(degrees: Double?): String {
     if (degrees == null) return "-"

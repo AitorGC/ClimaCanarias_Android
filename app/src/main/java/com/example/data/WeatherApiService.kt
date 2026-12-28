@@ -66,6 +66,16 @@ interface WeatherApi {
     ): okhttp3.ResponseBody
     @GET
     suspend fun searchLocation(@Url url: String): GeocodingResponse
+
+    @GET
+    suspend fun getWindGridBatch(
+        @Url url: String
+    ): List<WindGridBatchResponseDto>
+
+    @GET
+    suspend fun getDustGridBatch(
+        @Url url: String
+    ): List<DustGridBatchResponseDto>
 }
 
 data class AemetApiResponse(
@@ -163,7 +173,7 @@ object WeatherApiClient {
                 "&longitude=$lng" +
                 "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,wind_direction_10m,weather_code,uv_index" +
                 "&hourly=temperature_2m,relative_humidity_2m,precipitation_probability,wind_speed_10m,wind_direction_10m" +
-                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max" +
+                "&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,sunrise,sunset,uv_index_max,wind_speed_10m_max" +
                 "&timezone=Atlantic/Canary" +
                 "&forecast_days=7"
     }
@@ -182,6 +192,29 @@ object WeatherApiClient {
                 "&longitude=$lng" +
                 "&hourly=wave_height,wave_direction,wave_period,wind_wave_height,wind_wave_direction,wind_wave_period,swell_wave_height,swell_wave_direction,swell_wave_period,sea_level_height_msl" +
                 "&timezone=Atlantic/Canary"
+    }
+
+    fun buildWindGridBatchUrl(coordinates: List<Pair<Double, Double>>): String {
+        val lats = coordinates.joinToString(",") { String.format(java.util.Locale.US, "%.3f", it.first) }
+        val lons = coordinates.joinToString(",") { String.format(java.util.Locale.US, "%.3f", it.second) }
+        return "https://api.open-meteo.com/v1/forecast?" +
+                "latitude=$lats" +
+                "&longitude=$lons" +
+                "&hourly=wind_speed_10m,wind_direction_10m,wind_gusts_10m" +
+                "&wind_speed_unit=kmh" +
+                "&timezone=Atlantic/Canary" +
+                "&forecast_days=2"
+    }
+
+    fun buildDustGridBatchUrl(coordinates: List<Pair<Double, Double>>): String {
+        val lats = coordinates.joinToString(",") { String.format(java.util.Locale.US, "%.3f", it.first) }
+        val lons = coordinates.joinToString(",") { String.format(java.util.Locale.US, "%.3f", it.second) }
+        return "https://air-quality-api.open-meteo.com/v1/air-quality?" +
+                "latitude=$lats" +
+                "&longitude=$lons" +
+                "&hourly=dust,pm10" +
+                "&timezone=Atlantic/Canary" +
+                "&forecast_days=2"
     }
 }
 

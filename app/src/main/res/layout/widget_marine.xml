@@ -3,9 +3,9 @@
     android:id="@+id/widget_container"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_background_dark"
+    android:background="@drawable/widget_background_glass_marine"
     android:orientation="vertical"
-    android:padding="10dp">
+    android:padding="12dp">
 
     <!-- Top Header -->
     <RelativeLayout
@@ -17,6 +17,7 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentStart="true"
+            android:layout_toStartOf="@+id/tv_bathing_flag"
             android:ellipsize="end"
             android:maxLines="1"
             android:text="🏖️ Playa de Las Canteras"
@@ -30,11 +31,11 @@
             android:layout_height="wrap_content"
             android:layout_alignParentEnd="true"
             android:background="@drawable/widget_badge_bg"
-            android:paddingHorizontal="6dp"
+            android:paddingHorizontal="7dp"
             android:paddingVertical="2dp"
             android:text="🟢 Bandera Verde"
             android:textColor="#34D399"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </RelativeLayout>
 
@@ -45,7 +46,7 @@
         android:layout_weight="1"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingVertical="2dp">
+        android:paddingVertical="3dp">
 
         <LinearLayout
             android:layout_width="0dp"
@@ -58,8 +59,8 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="🌊 Olas: 1.2 m"
-                android:textColor="#F3F4F6"
-                android:textSize="12sp"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -68,7 +69,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="2dp"
                 android:text="🌡️ Agua: 21.5°C"
-                android:textColor="#CBD5E1"
+                android:textColor="#E0F2FE"
                 android:textSize="11sp" />
 
             <TextView
@@ -78,34 +79,45 @@
                 android:layout_marginTop="2dp"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:text="Maredilla • Oleaje moderado"
-                android:textColor="#94A3B8"
-                android:textSize="10sp" />
+                android:text="Marejadilla • Oleaje moderado"
+                android:textColor="#BAE6FD"
+                android:textSize="11sp" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/tv_wind_info"
+        <LinearLayout
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:gravity="end"
-            android:text="💨 Viento\n18 km/h\nNNE (Alisio)"
-            android:textColor="#38BDF8"
-            android:textSize="10sp"
-            android:textStyle="bold" />
+            android:background="@drawable/widget_chip_bg"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:paddingHorizontal="8dp"
+            android:paddingVertical="4dp">
+
+            <TextView
+                android:id="@+id/tv_wind_info"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center"
+                android:text="💨 Alisio\n18 km/h\nNNE"
+                android:textColor="#38BDF8"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
     </LinearLayout>
 
     <!-- Footer -->
     <RelativeLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="wrap_content"
+        android:layout_marginTop="2dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_alignParentStart="true"
             android:text="Estado Marítimo y Playas"
-            android:textColor="#64748B"
-            android:textSize="9sp" />
+            android:textColor="#94A3B8"
+            android:textSize="10sp" />
 
         <TextView
             android:layout_width="wrap_content"
@@ -113,8 +125,7 @@
             android:layout_alignParentEnd="true"
             android:text="Ver en ClimaCanarias ➔"
             android:textColor="#38BDF8"
-            android:textSize="9sp"
+            android:textSize="10sp"
             android:textStyle="bold" />
     </RelativeLayout>
-
 </LinearLayout>
